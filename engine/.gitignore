@@ -1,0 +1,11 @@
+__pycache__/
+*.egg-info/
+.venv/
+dist/
+build/
+.pytest_cache/
+# workspaces contain downloaded media and your session-derived data
+*/downloads/
+*/items/
+*/cache/
+*/state/

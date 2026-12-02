@@ -1,0 +1,146 @@
+"""Speech-to-text: faster-whisper (local) or sidecar subtitle files (.srt/.vtt/.txt)."""
+
+from __future__ import annotations
+
+import logging
+import re
+from pathlib import Path
+
+from .config import ExtractCfg
+
+log = logging.getLogger("reeldistill")
+
+# Phrases Whisper tends to hallucinate over music or silence.
+_HALLUCINATIONS = re.compile(
+    r"^(thanks? (you )?for watching|thank you\.?|subtitles? by|subscribe|♪+|\[music\]|\(music\)|"
+    r"gracias por ver|suscr[ií]bete|música)[.! ]*$",
+    re.I,
+)
+
+
+def _ts(value: str) -> float:
+    value = value.strip().replace(",", ".")
+    parts = value.split(":")
+    try:
+        nums = [float(p) for p in parts]
+    except ValueError:
+        return 0.0
+    while len(nums) < 3:
+        nums.insert(0, 0.0)
+    h, m, s = nums[-3:]
+    return h * 3600 + m * 60 + s
+
+
+_CUE = re.compile(r"(\d{1,2}:)?\d{1,2}:\d{2}[.,]\d{1,3}\s*-->\s*(\d{1,2}:)?\d{1,2}:\d{2}[.,]\d{1,3}")
+
+
+def parse_subtitles(text: str) -> list[dict]:
+    """Parse SRT or WebVTT into [{start, end, text}]. Plain text becomes one segment."""
+    segments: list[dict] = []
+    if not _CUE.search(text):
+        plain = " ".join(line.strip() for line in text.splitlines() if line.strip())
+        return [{"start": 0.0, "end": 0.0, "text": plain}] if plain else []
+    blocks = re.split(r"\n\s*\n", text.replace("\r\n", "\n").replace("\r", "\n"))
+    for block in blocks:
+        lines = [ln for ln in block.split("\n") if ln.strip()]
+        cue_idx = next((i for i, ln in enumerate(lines) if "-->" in ln), None)
+        if cue_idx is None:
+            continue
+        start_s, _, rest = lines[cue_idx].partition("-->")
+        end_s = rest.strip().split(" ")[0]
+        body = " ".join(re.sub(r"<[^>]+>", "", ln).strip() for ln in lines[cue_idx + 1 :])
+        if body:
+            segments.append({"start": round(_ts(start_s), 2), "end": round(_ts(end_s), 2), "text": body})
+    # WebVTT auto-captions often repeat the previous line; collapse consecutive duplicates.
+    collapsed: list[dict] = []
+    for seg in segments:
+        if collapsed and seg["text"] == collapsed[-1]["text"]:
+            collapsed[-1]["end"] = seg["end"]
+        else:
+            collapsed.append(seg)
+    return collapsed
+
+
+def read_sidecar(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return {"engine": "sidecar", "model": path.suffix.lstrip("."), "language": "", "segments": parse_subtitles(text)}
+
+
+def faster_whisper_available() -> bool:
+    try:
+        import faster_whisper  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class ASRUnavailable(RuntimeError):
+    """The speech model couldn't be loaded (not installed, no network for the first download, broken GPU libs)."""
+
+
+class Transcriber:
+    """Lazy faster-whisper wrapper; the model is loaded once and reused for every reel."""
+
+    def __init__(self, cfg: ExtractCfg):
+        self.cfg = cfg
+        self._model = None
+        self._device = cfg.asr_device
+
+    def _load(self, device: str, compute_type: str):
+        from faster_whisper import WhisperModel
+
+        log.info("Loading faster-whisper model %r on %s (first run downloads it)…", self.cfg.asr_model, device)
+        return WhisperModel(self.cfg.asr_model, device=device, compute_type=compute_type)
+
+    def _ensure(self):
+        if self._model is not None:
+            return
+        try:
+            self._model = self._load(self._device, self.cfg.asr_compute_type)
+            return
+        except Exception as exc:  # CUDA present but cuDNN/cuBLAS missing, no network for the download, etc.
+            if self._device == "cpu":
+                raise ASRUnavailable(str(exc)) from exc
+            log.debug("faster-whisper couldn't start on %s (%s); trying CPU.", self._device, exc)
+        self._device = "cpu"
+        try:
+            self._model = self._load("cpu", "int8")
+        except Exception as exc:
+            raise ASRUnavailable(str(exc)) from exc
+
+    def transcribe(self, wav: Path) -> dict:
+        self._ensure()
+        kwargs = {"vad_filter": True, "beam_size": 5}
+        if self.cfg.asr_language:
+            kwargs["language"] = self.cfg.asr_language
+        try:
+            segments, info = self._model.transcribe(str(wav), **kwargs)
+            segments = list(segments)
+        except RuntimeError as exc:
+            if self._device != "cpu" and re.search(r"cuda|cudnn|cublas", str(exc), re.I):
+                log.warning("GPU transcription failed (%s); retrying on CPU.", exc)
+                self._device, self._model = "cpu", None
+                self._model = self._load("cpu", "int8")
+                segments, info = self._model.transcribe(str(wav), **kwargs)
+                segments = list(segments)
+            else:
+                raise
+        out = []
+        for s in segments:
+            text = (s.text or "").strip()
+            if not text:
+                continue
+            no_speech = getattr(s, "no_speech_prob", 0.0) or 0.0
+            logprob = getattr(s, "avg_logprob", 0.0) or 0.0
+            if no_speech > 0.6 and logprob < -1.0:
+                continue  # likely music/noise
+            if _HALLUCINATIONS.match(text) and no_speech > 0.3:
+                continue
+            out.append({"start": round(float(s.start), 2), "end": round(float(s.end), 2), "text": text})
+        return {
+            "engine": "faster-whisper",
+            "model": self.cfg.asr_model,
+            "language": getattr(info, "language", "") or "",
+            "language_probability": round(float(getattr(info, "language_probability", 0.0) or 0.0), 3),
+            "segments": out,
+        }
