@@ -55,8 +55,24 @@ async function logout() {
   await ses.clearCache();
 }
 
+/** Drop the login session but keep the device cookies, so Instagram still recognizes this computer. */
+async function forgetSession() {
+  const ses = igSession();
+  for (const c of await cookies()) {
+    if (c.name !== "sessionid" && c.name !== "ds_user_id") continue;
+    const host = (c.domain || "www.instagram.com").replace(/^\./, "");
+    await ses.cookies.remove(`https://${host}${c.path || "/"}`, c.name);
+  }
+}
+
 function titleFromSlug(slug) {
-  let s = decodeURIComponent(slug || "").replace(/[-_]+/g, " ").trim();
+  let s = slug || "";
+  try {
+    s = decodeURIComponent(s);
+  } catch {
+    /* not valid percent-encoding: use it as it is */
+  }
+  s = s.replace(/[-_]+/g, " ").trim();
   if (!s) return "Saved collection";
   return s[0].toUpperCase() + s.slice(1);
 }
@@ -203,8 +219,14 @@ async function whoAmI(view, log) {
 }
 
 async function login({ parent, backend, log }) {
-  const already = await sessionCookie();
-  const result = await openWindow({ parent, mode: "login", startUrl: already ? HOME : LOGIN, log });
+  // Always a fresh login. A session Instagram ended on its side (a password change, "log out everywhere") still looks
+  // valid from here, and accepting it would close the window at once and bring the expired-login message right back.
+  try {
+    await forgetSession();
+  } catch (err) {
+    log(`Couldn't clear the old Instagram session: ${err.message}`);
+  }
+  const result = await openWindow({ parent, mode: "login", startUrl: LOGIN, log });
   if (!result.ok) return result;
   try {
     await syncToEngine(backend, result.username || "");
@@ -227,4 +249,4 @@ async function pickCollection({ parent, backend, log, username }) {
   return result;
 }
 
-module.exports = { login, logout, pickCollection, syncToEngine, sessionCookie, chromeUA, parseCollection };
+module.exports = { login, logout, forgetSession, pickCollection, syncToEngine, sessionCookie, chromeUA, parseCollection };
