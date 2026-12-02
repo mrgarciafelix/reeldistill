@@ -151,16 +151,36 @@ def test_speech_model_in_accented_folder_loads_from_memory(tmp_path, monkeypatch
         def __init__(self, src, **kwargs):
             calls.append((src, kwargs))
 
+    import ctypes
+    from types import SimpleNamespace
+
     import faster_whisper  # before pretending to be Windows: its native libraries check the platform on import
 
+    class Kernel32:  # GetShortPathNameW: "" = the drive has no 8.3 names
+        def __init__(self, short):
+            self.short = short
+
+        def GetShortPathNameW(self, src, buf, size):
+            buf.value = self.short
+            return len(self.short)
+
     monkeypatch.setattr(faster_whisper, "WhisperModel", FakeWhisper)
-    monkeypatch.setattr(asr.sys, "platform", "win32")  # no ctypes.windll here: the short-name lookup fails over
+    monkeypatch.setattr(asr.sys, "platform", "win32")
     cfg = ExtractCfg()
     cfg.asr_models_dir = str(tmp_path / "José")
+
+    # No short name: the files go in through memory.
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=Kernel32("")), raising=False)
     asr.Transcriber(cfg)._load("cpu", "int8")
     src, kwargs = calls[-1]
     assert src == "small" and set(kwargs["files"]) == set(FILES)
     assert kwargs["files"]["model.bin"] == FILES["model.bin"]
+
+    # A plain-ASCII short name (C:\Users\JOS~1\...): loaded from disk through it.
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=Kernel32("C:\\Users\\JOS~1\\small")), raising=False)
+    asr.Transcriber(cfg)._load("cpu", "int8")
+    src, kwargs = calls[-1]
+    assert src == "C:\\Users\\JOS~1\\small" and "files" not in kwargs
 
     # Plain ASCII folders (and other systems) keep loading from disk.
     monkeypatch.setattr(asr.sys, "platform", "linux")
