@@ -133,3 +133,37 @@ def test_guarded_endpoints(client, monkeypatch):
     r = client.post(f"/api/collections/{cid}/run", json={"mode": "stage", "stage": "understand"})
     assert r.status_code == 400 and "AI" in r.json()["detail"]
     assert client.get("/api/health", headers={"Host": "testserver"}).status_code == 403
+
+
+def test_speech_model_in_accented_folder_loads_from_memory(tmp_path, monkeypatch):
+    """Windows + a folder like C:\\Users\\José\\...: CTranslate2 can't open it, so the files go in through memory."""
+    from reeldistill import asr
+    from reeldistill.config import ExtractCfg
+
+    folder = tmp_path / "José" / "small"
+    folder.mkdir(parents=True)
+    for name, data in FILES.items():
+        (folder / name).write_bytes(data)
+    (folder / "model.bin.part").write_bytes(b"leftover")
+    calls = []
+
+    class FakeWhisper:
+        def __init__(self, src, **kwargs):
+            calls.append((src, kwargs))
+
+    import faster_whisper  # before pretending to be Windows: its native libraries check the platform on import
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", FakeWhisper)
+    monkeypatch.setattr(asr.sys, "platform", "win32")  # no ctypes.windll here: the short-name lookup fails over
+    cfg = ExtractCfg()
+    cfg.asr_models_dir = str(tmp_path / "José")
+    asr.Transcriber(cfg)._load("cpu", "int8")
+    src, kwargs = calls[-1]
+    assert src == "small" and set(kwargs["files"]) == set(FILES)
+    assert kwargs["files"]["model.bin"] == FILES["model.bin"]
+
+    # Plain ASCII folders (and other systems) keep loading from disk.
+    monkeypatch.setattr(asr.sys, "platform", "linux")
+    asr.Transcriber(cfg)._load("cpu", "int8")
+    src, kwargs = calls[-1]
+    assert src == str(folder) and "files" not in kwargs
