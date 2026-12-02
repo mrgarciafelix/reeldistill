@@ -139,14 +139,18 @@ function createWindow() {
   if (b.maximized) mainWindow.maximize();
   mainWindow.once("ready-to-show", () => mainWindow.show());
   let closeConfirmed = false;
+  let confirming = false;
   mainWindow.on("close", (event) => {
     saveBounds();
     if (closeConfirmed || quitting || SMOKE_DIR || !backend.url) return;
-    // Closing the window quits the app, which stops a run: ask first.
+    // Closing the window quits the app, which stops a run: ask first (once, however often the X is clicked).
     event.preventDefault();
+    if (confirming) return;
+    confirming = true;
     confirmClose()
       .catch(() => true)
       .then((ok) => {
+        confirming = false;
         if (ok && mainWindow && !mainWindow.isDestroyed()) {
           closeConfirmed = true;
           mainWindow.close();
