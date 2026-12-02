@@ -1,14 +1,14 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "reeldistill"
-version = "0.1.0"
+version = "0.2.0"
 description = "Turn an Instagram saved collection (reels, videos, carousels) into one de-duplicated, fact-checked knowledge base."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
 dependencies = [
   "requests>=2.31",
   "pillow>=10.0",
@@ -20,14 +20,18 @@ dependencies = [
 fetch = ["gallery-dl>=1.30", "yt-dlp>=2025.1.1"]
 asr = ["faster-whisper>=1.1"]
 ocr = ["rapidocr_onnxruntime>=1.2"]
-all = ["reeldistill[fetch,asr,ocr]"]
-dev = ["pytest>=8"]
+server = ["fastapi>=0.110", "uvicorn>=0.29", "keyring>=24"]
+all = ["reeldistill[fetch,asr,ocr,server]"]
+dev = ["pytest>=8", "httpx>=0.27"]
 
 [project.scripts]
 reeldistill = "reeldistill.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"reeldistill.server" = ["static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

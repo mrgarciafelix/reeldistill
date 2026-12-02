@@ -4,6 +4,13 @@ __pycache__/
 dist/
 build/
 .pytest_cache/
+node_modules/
+ui/dist/
+desktop/dist/
+desktop/out/
+engine/src/reeldistill/server/static/
+packaging/work/
+*.log
 # workspaces contain downloaded media and your session-derived data
 */downloads/
 */items/

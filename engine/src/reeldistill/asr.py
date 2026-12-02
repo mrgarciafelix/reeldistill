@@ -86,11 +86,21 @@ class Transcriber:
         self._model = None
         self._device = cfg.asr_device
 
+    def source(self) -> str:
+        """A local model folder when one was downloaded into asr_models_dir, else the model name (Hugging Face)."""
+        if self.cfg.asr_models_dir:
+            local = Path(self.cfg.asr_models_dir).expanduser() / self.cfg.asr_model
+            if (local / "model.bin").exists():
+                return str(local)
+        return self.cfg.asr_model
+
     def _load(self, device: str, compute_type: str):
         from faster_whisper import WhisperModel
 
-        log.info("Loading faster-whisper model %r on %s (first run downloads it)…", self.cfg.asr_model, device)
-        return WhisperModel(self.cfg.asr_model, device=device, compute_type=compute_type)
+        src = self.source()
+        log.info("Loading faster-whisper model %r on %s%s…", self.cfg.asr_model, device,
+                 "" if src != self.cfg.asr_model else " (first run downloads it)")
+        return WhisperModel(src, device=device, compute_type=compute_type)
 
     def _ensure(self):
         if self._model is not None:

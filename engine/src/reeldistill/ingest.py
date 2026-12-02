@@ -10,11 +10,14 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import zipfile
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import control
 from .config import Config
 from .store import Workspace, read_json, safe_id, write_json
 
@@ -66,7 +69,8 @@ def detect_source(source: str) -> str:
 def _gallery_dl_cmd(ws: Workspace, cfg: Config, urls: list[str]) -> list[str]:
     f = cfg.fetch
     cmd = [
-        sys.executable, "-m", "gallery_dl",
+        # reeldistill._gdl runs gallery-dl itself; it only adds the Windows no-console fix first.
+        sys.executable, "-m", "reeldistill._gdl",
         "-D", str(ws.downloads),
         "--write-metadata",
         "--download-archive", str(ws.state_dir / "gallery-dl-archive.sqlite3"),
@@ -83,6 +87,8 @@ def _gallery_dl_cmd(ws: Workspace, cfg: Config, urls: list[str]) -> list[str]:
         cmd += ["--sleep-request", f.sleep_request]
     if f.max_items and f.max_items > 0:
         cmd += ["-o", f"extractor.instagram.max-posts={int(f.max_items)}"]
+    if f.user_agent:
+        cmd += ["--user-agent", f.user_agent]
     if f.cookies_file:
         cmd += ["--cookies", str(Path(f.cookies_file).expanduser())]
     elif f.browser:
@@ -119,6 +125,18 @@ _HINTS = [
 ]
 
 
+MEDIA_LINE = re.compile(r"\.(mp4|mov|m4v|webm|mkv|jpe?g|png|webp|heic)\s*$", re.I)
+
+
+def _watch_stop(proc: subprocess.Popen) -> None:
+    """Terminate gallery-dl when the user asks the run to stop (it may be sleeping between requests)."""
+    while proc.poll() is None:
+        if control.stop_requested():
+            proc.terminate()
+            return
+        time.sleep(0.5)
+
+
 def run_gallery_dl(ws: Workspace, cfg: Config, urls: list[str]) -> int:
     ws.ensure()
     cmd = _gallery_dl_cmd(ws, cfg, urls)
@@ -126,11 +144,14 @@ def run_gallery_dl(ws: Workspace, cfg: Config, urls: list[str]) -> int:
     log.debug("Command: %s", " ".join(cmd))
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     tail: list[str] = []
+    downloaded = skipped = 0
+    control.emit("fetch_start", urls=len(urls))
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     except FileNotFoundError as exc:  # pragma: no cover
         raise IngestError(f"Couldn't start gallery-dl: {exc}") from exc
     assert proc.stdout is not None
+    threading.Thread(target=_watch_stop, args=(proc,), daemon=True).start()
     for raw in proc.stdout:
         line = raw.decode("utf-8", errors="replace").rstrip()
         if not line:
@@ -138,13 +159,21 @@ def run_gallery_dl(ws: Workspace, cfg: Config, urls: list[str]) -> int:
         tail.append(line)
         del tail[:-300]
         print("  " + line, flush=True)
+        if MEDIA_LINE.search(line) and not line.startswith("["):
+            if line.startswith("# "):
+                skipped += 1
+            else:
+                downloaded += 1
+            control.emit("fetch_file", downloaded=downloaded, skipped=skipped, name=Path(line.lstrip("# ")).name)
     code = proc.wait()
+    control.check_stop()
     if code != 0:
         text = "\n".join(tail)
         hints = [hint for rx, hint in _HINTS if rx.search(text)]
         log.warning("gallery-dl exited with code %s.", code)
         for hint in hints[:2]:
             log.warning("Hint: %s", hint)
+    control.emit("fetch_end", code=code, downloaded=downloaded, skipped=skipped)
     return code
 
 

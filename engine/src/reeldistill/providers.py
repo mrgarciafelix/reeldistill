@@ -20,6 +20,7 @@ from typing import Any
 
 import requests
 
+from . import control
 from .config import PROVIDER_DEFAULTS, AICfg, Config
 from .store import Workspace, read_json, write_json
 
@@ -179,6 +180,7 @@ class Provider:
                     raise ProviderError(f"{task}: the model's answer was cut off even at the maximum output length.") from None
                 max_tokens = min(65536, max_tokens * 2)
                 log.warning("%s: answer truncated, retrying with max_output_tokens=%d", task, max_tokens)
+        control.emit("ai_call", task=task, calls=self.calls, cache_hits=self.cache_hits)
         try:
             data = parse_json_loose(text)
         except ValueError as exc:
@@ -213,12 +215,13 @@ class Provider:
         if self.min_interval:
             wait = self.min_interval - (time.monotonic() - self._last)
             if wait > 0:
-                time.sleep(wait)
+                control.sleep(wait)
         self._last = time.monotonic()
 
     def _with_retries(self, system, prompt, images, video, tools, payload, task, max_tokens) -> tuple[str, dict]:
         attempts = max(0, int(self.cfg.max_retries)) + 1
         for attempt in range(attempts):
+            control.check_stop()
             self._throttle()
             try:
                 self.calls += 1
@@ -230,7 +233,8 @@ class Provider:
                 delay = exc.retry_after if exc.retry_after else min(120.0, 2.0 * (2 ** attempt))
                 delay += random.uniform(0, 1.5)
                 log.warning("%s: %s — retrying in %.0fs", task, str(exc)[:160], delay)
-                time.sleep(delay)
+                control.emit("retry", task=task, delay=round(delay), reason=str(exc)[:160])
+                control.sleep(delay)
         raise ProviderError("unreachable")  # pragma: no cover
 
     def _post(self, url: str, *, headers: dict, body: dict) -> dict:
@@ -524,6 +528,11 @@ class AnthropicProvider(Provider):
             raise Truncated(task)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         return text, {"usage": data.get("usage", {})}
+
+    def list_models(self) -> list[str]:
+        headers = {"x-api-key": _key(self.cfg.anthropic_api_key_env, "Anthropic"), "anthropic-version": "2023-06-01"}
+        data = self._get(self.url.rsplit("/messages", 1)[0] + "/models?limit=1000", headers=headers)
+        return [m.get("id", "") for m in data.get("data", [])]
 
 
 # ---------------------------------------------------------------------------

@@ -4,14 +4,10 @@ from __future__ import annotations
 
 import argparse
 import logging
-import platform
-import shutil
-import subprocess
 import sys
-import time
 from pathlib import Path
 
-from . import __version__
+from . import __version__, _winfix, control
 from .config import CONFIG_NAME, PROVIDER_DEFAULTS, TEMPLATE, Config
 from .store import Workspace, read_json
 
@@ -48,6 +44,8 @@ def _workspace(args) -> Workspace:
 
 def _config(ws: Workspace, args) -> Config:
     cfg = Config.load(ws.root)
+    if getattr(args, "set", None):
+        cfg.apply_overrides(args.set)
     if getattr(args, "provider", None):
         cfg.ai.provider = args.provider
         if not getattr(args, "model", None):
@@ -95,12 +93,16 @@ def cmd_fetch(args) -> int:
 
     ws = _workspace(args)
     cfg = _config(ws, args)
+    control.emit("stage_start", stage="fetch", source=args.source)
     try:
         report = fetch(ws, cfg, args.source, args.collection or "")
     except IngestError as exc:
         log.error("%s", exc)
+        control.emit("stage_end", stage="fetch", ok=False, error=str(exc))
         return 2
     log.info("Fetched: %d new, %d updated, %d items in the workspace.", report["new"], report["updated"], report["total"])
+    control.emit("stage_end", stage="fetch", new=report["new"], updated=report["updated"], total=report["total"],
+                 gallery_dl_exit=report.get("gallery_dl_exit") or 0)
     if report.get("gallery_dl_exit") and report["new"] == 0 and report["updated"] == 0:
         log.error("Nothing was downloaded. Fix the problem above and rerun (already-downloaded posts are skipped). "
                   "To process the items you already have, run `reeldistill run` without a source.")
@@ -112,7 +114,7 @@ def cmd_fetch(args) -> int:
 
 
 def cmd_extract(args) -> int:
-    from .extract import Extractor
+    from .pipeline import extract_items
 
     ws = _workspace(args)
     cfg = _config(ws, args)
@@ -120,29 +122,13 @@ def cmd_extract(args) -> int:
     if not items:
         log.error("No items in %s. Run `reeldistill fetch <source>` first.", ws.root)
         return 2
-    ex = Extractor(ws, cfg)
-    failed = 0
-    for n, it in enumerate(items, 1):
-        t0 = time.time()
-        try:
-            res = ex.run(it, force=args.force)
-        except KeyboardInterrupt:
-            raise
-        except Exception as exc:
-            failed += 1
-            log.error("[%d/%d] %s: extraction failed: %s", n, len(items), it["id"], exc)
-            continue
-        segs = len(res["transcript"].get("segments", []))
-        frames = len(res["visual"].get("frames", []))
-        warn = f" ⚠ {'; '.join(res['warnings'])[:120]}" if res.get("warnings") else ""
-        log.info("[%d/%d] %s: %d speech segments, %d frames (%.1fs)%s", n, len(items), it["id"], segs, frames,
-                 time.time() - t0, warn)
-    return 1 if failed == len(items) else 0
+    res = extract_items(ws, cfg, items, force=args.force)
+    return 1 if res["failed"] == res["total"] else 0
 
 
 def cmd_understand(args) -> int:
+    from .pipeline import understand_items
     from .providers import ProviderError, StopRun
-    from .understand import Understander
 
     ws = _workspace(args)
     cfg = _config(ws, args)
@@ -151,32 +137,14 @@ def cmd_understand(args) -> int:
         log.error("No items. Run `reeldistill fetch` and `reeldistill extract` first.")
         return 2
     try:
-        und = Understander(ws, cfg)
+        res = understand_items(ws, cfg, items, force=args.force)
+    except StopRun as exc:
+        log.error("%s", exc)
+        return 3
     except ProviderError as exc:
         log.error("%s", exc)
         return 2
-    log.info("Understanding %d reels with %s/%s…", len(items), und.provider.name, und.provider.model)
-    failed = 0
-    for n, it in enumerate(items, 1):
-        try:
-            card = und.run(it, force=args.force)
-        except StopRun as exc:
-            log.error("%s", exc)
-            return 3
-        except KeyboardInterrupt:
-            raise
-        except Exception as exc:
-            failed += 1
-            log.error("[%d/%d] %s: %s", n, len(items), it["id"], exc)
-            continue
-        if card is None:
-            failed += 1
-            continue
-        promo = " · promotional" if card["promo"]["is_promotional"] else ""
-        log.info("[%d/%d] %s: %d claims%s — %s", n, len(items), it["id"], len(card["claims"]), promo,
-                 (card.get("summary") or "")[:90])
-    log.info("AI calls: %d, cache hits: %d", und.provider.calls, und.provider.cache_hits)
-    return 1 if failed == len(items) else 0
+    return 1 if res["failed"] == res["total"] else 0
 
 
 def cmd_synthesize(args) -> int:
@@ -185,15 +153,21 @@ def cmd_synthesize(args) -> int:
 
     ws = _workspace(args)
     cfg = _config(ws, args)
+    control.emit("stage_start", stage="synthesize")
     try:
         kb = Synthesizer(ws, cfg).run(force_taxonomy=args.retaxonomy)
     except StopRun as exc:
         log.error("%s", exc)
+        control.emit("stage_end", stage="synthesize", ok=False, error=str(exc))
         return 3
     except (SynthError, ProviderError) as exc:
         log.error("%s", exc)
+        control.emit("stage_end", stage="synthesize", ok=False, error=str(exc))
         return 2
     st = kb["stats"]
+    control.emit("stage_end", stage="synthesize", ok=True, points=st["points"], raw_claims=st["raw_claims"],
+                 sections=len(kb["sections"]), contradictions=len(kb["contradictions"]), calls=st["ai_calls"],
+                 cache_hits=st["ai_cache_hits"])
     log.info("Knowledge base: %d raw claims → %d unique points in %d sections (%d duplicates merged, "
              "%d contradictions, %d reposts). AI calls: %d, cache hits: %d.", st["raw_claims"], st["points"],
              len(kb["sections"]), st["merged_duplicates"], len(kb["contradictions"]), st["reposts"],
@@ -206,12 +180,15 @@ def cmd_render(args) -> int:
 
     ws = _workspace(args)
     cfg = _config(ws, args)
+    control.emit("stage_start", stage="render")
     try:
         md_path, json_path = render(ws, cfg)
     except FileNotFoundError as exc:
         log.error("%s", exc)
+        control.emit("stage_end", stage="render", ok=False, error=str(exc))
         return 2
     log.info("Wrote %s\n      %s", md_path, json_path)
+    control.emit("stage_end", stage="render", ok=True, markdown=str(md_path), json=str(json_path))
     return 0
 
 
@@ -226,10 +203,12 @@ def cmd_run(args) -> int:
         steps.append(("fetch", cmd_fetch))
     steps += [("extract", cmd_extract), ("understand", cmd_understand), ("synthesize", cmd_synthesize),
               ("render", cmd_render)]
-    args.force = False
+    args.force = getattr(args, "force", False)
     args.only = None
+    control.emit("run_start", stages=[name for name, _ in steps])
     for name, fn in steps:
         log.info("\n== %s ==", name)
+        control.emit("run_stage", stage=name)
         code = fn(args)
         if code not in (0, None):
             if name in ("extract", "understand") and code == 1:
@@ -260,69 +239,26 @@ def cmd_status(args) -> int:
     return 0
 
 
-def _which_version(cmd: list[str]) -> str:
-    try:
-        out = subprocess.run(cmd, capture_output=True, timeout=20)
-        return (out.stdout or out.stderr).decode(errors="replace").splitlines()[0][:80]
-    except Exception:
-        return ""
-
-
 def cmd_doctor(args) -> int:
-    from .asr import faster_whisper_available
-    from .ocr import OCR
-    from .providers import ProviderError, make_provider
+    import json as _json
+
+    from .checks import all_checks, environment
 
     ws = _workspace(args)
     cfg = _config(ws, args)
-    ok = True
-
-    def line(good: bool, label: str, detail: str = "") -> None:
-        nonlocal ok
-        ok = ok and good
-        log.info("%s %s%s", "✔" if good else "✘", label, f" — {detail}" if detail else "")
-
-    log.info("reeldistill %s · Python %s · %s", __version__, platform.python_version(), platform.platform())
-    for tool in (cfg.extract.ffmpeg, cfg.extract.ffprobe):
-        found = shutil.which(tool)
-        line(bool(found), tool, _which_version([tool, "-version"]) if found else
-             "not found: install ffmpeg (Windows: winget install Gyan.FFmpeg) and reopen the terminal")
-    try:
-        import gallery_dl  # noqa: F401
-        from gallery_dl import version as gdv
-        line(True, "gallery-dl", gdv.__version__)
-    except Exception:
-        line(False, "gallery-dl", "not installed: pip install gallery-dl (needed to fetch from Instagram)")
-    fw = faster_whisper_available()
-    line(fw, "faster-whisper", "installed" if fw else "not installed: pip install faster-whisper (audio won't be transcribed)")
-    ocr = OCR(cfg.extract)
-    log.info("%s OCR engine — %s", "✔" if ocr.enabled else "•", ocr.engine)
-    log.info("• fetch cookies — %s", f"cookies file {cfg.fetch.cookies_file}" if cfg.fetch.cookies_file
-             else f"from browser '{cfg.fetch.browser}'")
-    if sys.platform == "win32" and not cfg.fetch.cookies_file and cfg.fetch.browser.lower() in ("chrome", "edge", "brave", "chromium", "opera", "vivaldi"):
-        line(False, "cookies", "Chromium browsers on Windows can't be read (app-bound encryption): use Firefox or a cookies.txt")
-    try:
-        prov = make_provider(cfg, ws, "understand")
-        log.info("• AI provider — %s / %s (synthesis: %s)", prov.name, prov.model,
-                 cfg.ai.synth_model or prov.model)
-        if prov.name != "mock" and not args.offline:
-            try:
-                models = prov.list_models()
-                if models:
-                    present = prov.model in models
-                    line(present, "model available", prov.model if present else
-                         f"{prov.model!r} isn't in your list. Some options: {', '.join(sorted(models)[:12])}")
-                    if args.models:
-                        for m in sorted(models):
-                            log.info("    %s", m)
-                else:
-                    line(True, "provider reachable")
-            except ProviderError as exc:
-                line(False, "provider", str(exc))
-            except Exception as exc:
-                line(False, "provider", f"couldn't list models: {exc}")
-    except ProviderError as exc:
-        line(False, "AI provider", str(exc))
+    checks = all_checks(cfg, ws, online=not args.offline, want_models=args.models)
+    ok = all(c["ok"] is not False for c in checks)
+    if getattr(args, "json", False):
+        print(_json.dumps({"ok": ok, "environment": environment(), "checks": checks}, ensure_ascii=False, indent=2))
+        return 0 if ok else 1
+    env = environment()
+    log.info("reeldistill %s · Python %s · %s", env["reeldistill"], env["python"], env["platform"])
+    for c in checks:
+        mark = "✔" if c["ok"] else ("✘" if c["ok"] is False else "•")
+        detail = c["detail"] + (f" — {c['fix']}" if c["fix"] and c["ok"] is False else "")
+        log.info("%s %s%s", mark, c["label"], f" — {detail}" if detail else "")
+        for m in c.get("models", []):
+            log.info("    %s", m)
     return 0 if ok else 1
 
 
@@ -350,6 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"reeldistill {__version__}")
     p.add_argument("-w", "--workspace", help="workspace folder (default: current folder)")
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--set", action="append", metavar="SECTION.KEY=VALUE", default=[],
+                   help="override a reeldistill.toml setting for this command (repeatable)")
+    p.add_argument("--events", action="store_true",
+                   help="also print machine-readable progress events (for interfaces) and honour stop requests")
     sub = p.add_subparsers(dest="command", required=True)
 
     def common(sp, ai=False, select=False):
@@ -405,20 +345,64 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp, ai=True)
     sp.add_argument("--models", action="store_true", help="list every model the provider offers")
     sp.add_argument("--offline", action="store_true", help="don't contact the provider")
+    sp.add_argument("--json", action="store_true", help="print the checks as JSON")
     sp.set_defaults(func=cmd_doctor)
 
     sp = sub.add_parser("collections", help="list the collections inside an Instagram data export")
     sp.add_argument("export")
     sp.set_defaults(func=cmd_collections)
+
+    sp = sub.add_parser("samples", help="create a folder of 7 synthetic sample reels to try reeldistill offline")
+    sp.add_argument("dir", help="folder to create")
+    sp.set_defaults(func=cmd_samples)
+
+    sp = sub.add_parser("ui", help="open the reeldistill interface in your browser")
+    sp.add_argument("--port", type=int, default=0, help="port to listen on (default: any free port)")
+    sp.add_argument("--data-dir", help="where the app keeps its settings (default: your user data folder)")
+    sp.add_argument("--no-browser", action="store_true", help="don't open a browser window")
+    sp.set_defaults(func=cmd_ui)
     return p
 
 
+def cmd_samples(args) -> int:
+    from .samples import SampleError, make_local_collection
+
+    dest = Path(args.dir).expanduser()
+    try:
+        make_local_collection(dest)
+    except SampleError as exc:
+        log.error("%s", exc)
+        return 2
+    log.info("Created 7 sample reels in %s\nTry:  reeldistill -w sample-ws run \"%s\"", dest, dest)
+    return 0
+
+
+def cmd_ui(args) -> int:
+    from .server.main import serve
+
+    return serve(port=args.port, data_dir=args.data_dir, open_browser=not args.no_browser)
+
+
 def main(argv: list[str] | None = None) -> int:
+    _winfix.apply()
     parser = build_parser()
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
+    if args.events:
+        control.set_sink(control.print_sink)
+        root = Path(args.workspace).expanduser() if args.workspace else Path.cwd()
+        control.set_stop_file(control.stop_file_for(root.resolve()))
     try:
-        return int(args.func(args) or 0)
+        code = int(args.func(args) or 0)
     except KeyboardInterrupt:
         log.error("Interrupted. Progress is saved: rerun the same command to continue.")
-        return 130
+        code = 130
+    except control.Stopped:
+        log.warning("Stopped. Progress is saved: run again to continue where it left off.")
+        code = 130
+        control.emit("stopped")
+    finally:
+        control.set_stop_file(None)
+    control.emit("exit", code=code)
+    control.set_sink(None)
+    return code

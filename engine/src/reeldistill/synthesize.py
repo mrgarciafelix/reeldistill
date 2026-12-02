@@ -14,6 +14,7 @@ from typing import Any
 
 import numpy as np
 
+from . import control
 from .config import Config
 from .prompts import (assign_prompt, consolidate_prompt, crosscheck_prompt, overview_prompt, taxonomy_prompt,
                       verify_prompt)
@@ -32,6 +33,11 @@ STRONG_PROMO_CUES = {"sponsored", "affiliate", "discount code", "sells course/pr
 
 class SynthError(RuntimeError):
     pass
+
+
+def _step(step: str, index: int, total: int, label: str) -> None:
+    control.check_stop()
+    control.emit("synth_step", step=step, index=index, total=total, label=label)
 
 
 def slug(text: str, fallback: str = "section") -> str:
@@ -97,6 +103,7 @@ class Synthesizer:
         self.claims_by_id = {c["id"]: c for c in claims}
         write_json(ws.synth_dir / "claims.json", claims)
         log.info("Synthesizing %d claims from %d reels…", len(claims), len(cards))
+        control.emit("synth_start", claims=len(claims), items=len(cards))
 
         sections = self.taxonomy(claims, force_taxonomy)
         assignment = self.assign(claims, sections)
@@ -104,10 +111,11 @@ class Synthesizer:
         points: dict[str, dict] = {}
         contradictions: list[tuple[str, str, str]] = []
         section_summaries: dict[str, str] = {}
-        for sec in sections:
+        for n_sec, sec in enumerate(sections, 1):
             sec_claims = [c for c in claims if assignment.get(c["id"]) == sec["id"]]
             if not sec_claims:
                 continue
+            _step("consolidate", n_sec, len(sections), f"Merging duplicates: {sec['title']}")
             units, contr, summary = self.consolidate_section(sec, sec_claims)
             section_summaries[sec["id"]] = summary
             contradictions.extend(contr)
@@ -198,6 +206,7 @@ class Synthesizer:
             rows = [rows[int(k * step)] for k in range(600)]
         for _i, card in rows:
             lines.append(f"- {card.get('summary') or card['claims'][0]['statement']} [{', '.join(card.get('topics', []))}]")
+        _step("taxonomy", 1, 1, "Building the table of contents")
         system, prompt = taxonomy_prompt(lines, self.cfg.collection.name or self._collection_name(), min_s, max_s, self.lang)
         sections: list[dict] = []
         try:
@@ -237,7 +246,9 @@ class Synthesizer:
                 mapping[c["id"]] = "misc"
             todo = []
         sec_lines = [f"- {s['id']}: {s['title']} — {s['description']}" for s in sections]
-        for batch in chunks(todo, self.s.assign_batch):
+        n_batches = -(-len(todo) // max(1, int(self.s.assign_batch)))
+        for n_batch, batch in enumerate(chunks(todo, self.s.assign_batch), 1):
+            _step("assign", n_batch, n_batches, "Sorting claims into sections")
             lines = [f"{c['id']} | {c['kind']} | {c['statement']} | {', '.join(c.get('topics', []))}" for c in batch]
             system, prompt = assign_prompt(sec_lines, lines)
             try:
@@ -451,7 +462,9 @@ class Synthesizer:
         titles = {s["id"]: s["title"] for s in sections}
         uf_ids = {pid: n for n, pid in enumerate(ids)}
         uf = UnionFind(len(ids))
-        for batch in chunks(cands, 40):
+        n_batches = -(-len(cands) // 40)
+        for n_batch, batch in enumerate(chunks(cands, 40), 1):
+            _step("crosscheck", n_batch, n_batches, "Looking for duplicates across sections")
             lines, keymap = [], {}
             for n, (_, a, b) in enumerate(batch, 1):
                 key = f"p{n}"
@@ -582,7 +595,9 @@ class Synthesizer:
         size = self.s.grounded_batch if grounded else self.s.verify_batch
         if todo:
             log.info("Fact-checking %d points (%d already checked)…", len(todo), len(points) - len(todo))
-        for batch in chunks(todo, size):
+        n_batches = -(-len(todo) // max(1, int(size)))
+        for n_batch, batch in enumerate(chunks(todo, size), 1):
+            _step("verify", n_batch, n_batches, f"Fact-checking ({len(todo)} points)")
             lines = [f"{p['id']} | {p['kind']} | {p['statement']} | {p['conditions'] or '-'}" for p in batch]
             system, prompt = verify_prompt(lines, self.today, self.lang, grounded)
             try:
@@ -669,6 +684,7 @@ class Synthesizer:
                 corr = p["verification"].get("correction")
                 content.append(f"- {p['verification']['status']} | {p['statement']}" + (f" → {corr}" if corr else ""))
         authors = {r["author"] for r in item_rows if r["author"]}
+        _step("overview", 1, 1, "Writing the overview")
         system, prompt = overview_prompt(content, len(item_rows), len(authors),
                                          self.cfg.collection.name or self._collection_name(), self.lang)
         try:

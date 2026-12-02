@@ -31,6 +31,7 @@ class FetchCfg:
     sleep: str = "2-5"                  # seconds to wait before each download (range "a-b")
     sleep_request: str = ""             # seconds between API requests; empty = gallery-dl default (6-12 s on Instagram)
     max_items: int = 0                  # 0 = everything; useful for a first test run
+    user_agent: str = ""                # User-Agent for downloads; the desktop app sets the one its login window used
 
 
 @dataclass
@@ -44,6 +45,7 @@ class ExtractCfg:
     dedupe_min_pixels: int = 60         # frames with fewer changed pixels (on a 768 px copy) are near-duplicates
     asr_engine: str = "auto"            # auto | faster-whisper | sidecar | none
     asr_model: str = "small"            # tiny | base | small | medium | large-v3 | turbo
+    asr_models_dir: str = ""            # folder with downloaded models (<dir>/<asr_model>/model.bin); "" = Hugging Face cache
     asr_language: str = ""              # "" = auto-detect per reel
     asr_device: str = "auto"            # auto | cpu | cuda
     asr_compute_type: str = "auto"
@@ -141,6 +143,18 @@ class Config:
 
     def as_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
+
+    def apply_overrides(self, pairs: list[str], source: str = "--set") -> None:
+        """Apply "section.key=value" strings on top of the file (used by `--set` and the desktop app)."""
+        data: dict[str, dict[str, Any]] = {}
+        for pair in pairs or []:
+            key, sep, value = str(pair).partition("=")
+            section, dot, name = key.strip().partition(".")
+            if not sep or not dot or not section or not name:
+                log.warning("Ignoring %s %r: use section.key=value", source, pair)
+                continue
+            data.setdefault(section, {})[name] = value
+        self.update(data, source=source)
 
 
 PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
