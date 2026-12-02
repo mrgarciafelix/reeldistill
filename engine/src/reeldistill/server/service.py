@@ -482,6 +482,13 @@ class Service:
         overrides, env = self.overrides(), self.run_env()
         src = entry.get("source") or {}
 
+        speech = self.speech_status()
+        if not speech["downloaded"] and src.get("kind") != "samples" and mode not in ("stage",):
+            job.problems.append({"title": "Speech recognition isn't downloaded yet",
+                                 "message": "This run reads frames, on-screen text and captions, but not what's said "
+                                            "out loud. Reels are transcribed on the next run after the download.",
+                                 "action": "setup_speech", "level": "info", "text": "", "stage": ""})
+
         def target(mgr: JobManager, job: Job) -> None:
             if src.get("kind") == "samples" and not Path(src["value"]).exists():
                 from ..samples import make_local_collection

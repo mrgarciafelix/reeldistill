@@ -91,7 +91,9 @@ def download(models_dir: Path, name: str, progress: Callable[[int, int], None] |
     try:
         files = _files(session, repo)
     except requests.RequestException as exc:
-        raise DownloadError(f"Couldn't reach Hugging Face to download the speech model: {exc}") from exc
+        log.warning("Speech model lookup failed: %s", exc)
+        raise DownloadError("Couldn't reach Hugging Face (huggingface.co), where the speech model is downloaded from. "
+                            "Check your internet connection, then try again.") from exc
     if "model.bin" not in files:
         raise DownloadError(f"{repo} doesn't look like a faster-whisper model.")
     urls = {f: f"{HF}/{repo}/resolve/main/{f}" for f in files}
@@ -118,7 +120,8 @@ def download(models_dir: Path, name: str, progress: Callable[[int, int], None] |
                         if progress:
                             progress(done, total)
         except requests.RequestException as exc:
-            raise DownloadError(f"The speech model download was interrupted: {exc}") from exc
+            log.warning("Speech model download of %s failed: %s", f, exc)
+            raise DownloadError("The download was interrupted. Try again: it continues where it stopped.") from exc
         part.replace(target)
     if progress:
         progress(total, total)

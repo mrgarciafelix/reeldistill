@@ -44,7 +44,18 @@ class KeyStore:
 
     @property
     def backend_name(self) -> str:
-        return type(self._backend).__name__ if self._backend else "file"
+        """Where keys live, in words for the interface."""
+        if not self._backend:
+            return "a private file in the app's data folder"
+        name = type(self._backend).__name__
+        module = type(self._backend).__module__
+        if "Windows" in module or name == "WinVaultKeyring":
+            return "Windows Credential Manager"
+        if "macOS" in module or "OS_X" in module:
+            return "the macOS Keychain"
+        if "SecretService" in module or "libsecret" in module.lower():
+            return "your system keyring"
+        return name
 
     # -- file fallback -------------------------------------------------------
     def _read_file(self) -> dict:

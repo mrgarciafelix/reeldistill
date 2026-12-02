@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from . import asr as asr_mod
+from . import models
 from .config import Config
 from .media import MediaError, extract_audio, image_frame, probe, video_frames
 from .ocr import OCR, is_strict_prefix_state
@@ -83,6 +84,14 @@ class Extractor:
             if has_sidecar:
                 return "sidecar"
             if asr_mod.faster_whisper_available():
+                if self.e.asr_models_dir and not models.is_downloaded(Path(self.e.asr_models_dir), self.e.asr_model):
+                    # The app manages the model: until it's downloaded, skip audio quietly. The transcript is
+                    # fingerprinted with the mode, so reels are transcribed on the first run after the download.
+                    if not self._asr_warned:
+                        log.info("The speech model isn't downloaded yet, so what's said out loud is skipped in this "
+                                 "run. Reels are transcribed automatically on the next run after it's downloaded.")
+                        self._asr_warned = True
+                    return "none"
                 return "faster-whisper"
             if not self._asr_warned:
                 log.warning("faster-whisper isn't installed, so audio won't be transcribed "
