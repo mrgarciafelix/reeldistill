@@ -96,8 +96,10 @@ jobs:
           $u = "$env:LOCALAPPDATA\Programs\ReelDistill\Uninstall ReelDistill.exe"
           $p = Start-Process $u -ArgumentList '/S' -PassThru
           $p.WaitForExit()
-          Start-Sleep -Seconds 5
-          if (Test-Path "$env:LOCALAPPDATA\Programs\ReelDistill\ReelDistill.exe") { throw "the uninstaller left the app behind" }
+          # The uninstaller copies itself to a temporary folder and finishes from there, so wait for the files to go.
+          $exe = "$env:LOCALAPPDATA\Programs\ReelDistill\ReelDistill.exe"
+          for ($i = 0; $i -lt 120 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { throw "the uninstaller left the app behind" }
 
       - name: Keep the screenshots and logs
         if: always()

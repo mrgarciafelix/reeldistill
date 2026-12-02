@@ -42,6 +42,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "x64.nsh"
 
 !ifdef ICON
   !define MUI_ICON "${ICON}"
@@ -49,7 +50,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !endif
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Install ReelDistill ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "ReelDistill turns your saved Instagram collections into one handbook: every idea once, with its sources and a fact-check.$\r$\n$\r$\nEverything it needs comes with it. There's nothing else to install and no command line.$\r$\n$\r$\nClick Next to install it for your Windows account."
+!define MUI_WELCOMEPAGE_TEXT "ReelDistill turns your saved Instagram collections into one handbook: every idea once, with its sources and a fact-check.$\r$\n$\r$\nEverything it needs comes with it. There's nothing else to install and no command line.$\r$\n$\r$\nIf ReelDistill is open, Setup closes it first. Your collections and settings are kept.$\r$\n$\r$\nClick Next to install it for your Windows account."
 !define MUI_FINISHPAGE_TITLE "ReelDistill is installed"
 !define MUI_FINISHPAGE_TEXT "Open it from the Start menu or the desktop shortcut. The first start takes a little longer."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
@@ -62,10 +63,17 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-; Close a running ReelDistill (the window and its engine) so its files can be replaced or removed.
+; Close a running ReelDistill (the window, its engine and any ffmpeg it started) so its files can be replaced or
+; removed. Setup is a 32-bit program and the app is 64-bit: with file system redirection off, $SYSDIR is the real
+; System32, so this runs the 64-bit PowerShell; Win32_Process gives every process's path whatever its bitness. The
+; folder goes in an environment variable, so no folder name (O'Brien, José) can break the command.
 !macro StopApp
-  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith('$INSTDIR\', [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force"`
+  StrCpy $R9 "$INSTDIR\"
+  System::Call 'Kernel32::SetEnvironmentVariable(t "REELDISTILL_INSTDIR", t R9)'
+  ${DisableX64FSRedirection}
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$env:REELDISTILL_INSTDIR, [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"`
   Pop $0
+  ${EnableX64FSRedirection}
   Sleep 800
 !macroend
 
