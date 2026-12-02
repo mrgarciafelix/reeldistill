@@ -19,7 +19,6 @@ export interface DesktopBridge {
   instagramLogout(): Promise<void>;
   instagramSyncCookies(): Promise<boolean>;
   openExternal(url: string): Promise<void>;
-  openPath(path: string): Promise<string>;
   showItemInFolder(path: string): Promise<void>;
   pickFolder(opts?: { title?: string; defaultPath?: string }): Promise<string | null>;
   pickFile(opts?: { title?: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>;

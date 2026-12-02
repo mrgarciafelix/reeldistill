@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from pathlib import Path
 
 from .config import ExtractCfg
@@ -100,7 +101,28 @@ class Transcriber:
         src = self.source()
         log.info("Loading faster-whisper model %r on %s%s…", self.cfg.asr_model, device,
                  "" if src != self.cfg.asr_model else " (first run downloads it)")
+        src, files = _windows_safe_model(src)
+        if files:
+            return WhisperModel(self.cfg.asr_model, device=device, compute_type=compute_type, files=files)
         return WhisperModel(src, device=device, compute_type=compute_type)
+
+
+def _windows_safe_model(src: str) -> tuple[str, dict | None]:
+    """CTranslate2 can't open model files under a path with non-ASCII characters on Windows (a user folder like
+    C:\\Users\\José). Use the folder's short 8.3 name when it's plain ASCII, else hand the files over in memory."""
+    if sys.platform != "win32" or src.isascii() or not Path(src).is_dir():
+        return src, None
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(src, buf, len(buf)) and buf.value.isascii():  # type: ignore[attr-defined]
+            return buf.value, None
+    except Exception:
+        pass
+    log.info("Loading the speech model through memory (its folder's name has non-ASCII characters).")
+    return src, {p.name: p.read_bytes() for p in Path(src).iterdir()
+                 if p.is_file() and not p.name.endswith(".part")}
 
     def _ensure(self):
         if self._model is not None:

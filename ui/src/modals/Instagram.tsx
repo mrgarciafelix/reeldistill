@@ -7,7 +7,13 @@ import { refreshSetup, toast, useStore } from "../store";
 
 export async function connectInstagram(): Promise<boolean> {
   if (!desktop) return false;
-  const res = await desktop.instagramLogin();
+  let res;
+  try {
+    res = await desktop.instagramLogin();
+  } catch (e: any) {
+    toast(e.message || String(e), "error");
+    return false;
+  }
   await refreshSetup();
   if (res.ok) toast(res.username ? `Instagram connected as @${res.username}.` : "Instagram connected.", "success");
   else if (res.error) toast(res.error, "error");
@@ -50,6 +56,8 @@ export default function InstagramModal({ onClose }: { onClose: () => void }) {
       await api.del("/api/instagram");
       await refreshSetup();
       toast("Logged out of Instagram in ReelDistill.");
+    } catch (e: any) {
+      setError(e.message || String(e));
     } finally {
       setBusy(false);
     }
@@ -142,7 +150,7 @@ export default function InstagramModal({ onClose }: { onClose: () => void }) {
               <p className="muted small">Exported with a browser extension while logged in to Instagram.</p>
               <Field label="File">
                 <div className="input-row">
-                  <input type="text" value={file} onChange={(e) => setFile(e.target.value)} placeholder="C:\\Users\\you\\cookies.txt" />
+                  <input type="text" value={file} onChange={(e) => setFile(e.target.value)} placeholder="C:\Users\you\cookies.txt" />
                   {desktop && (
                     <Button
                       size="sm"

@@ -424,8 +424,8 @@ class Service:
         self.app.remove_collection(cid)
         if delete_files:
             root = Path(entry["path"]).resolve()
-            if (root / CONFIG_NAME).exists() and root != root.anchor and len(root.parts) > 2:
-                shutil.rmtree(root, ignore_errors=True)
+            if (root / CONFIG_NAME).exists() and root != Path(root.anchor) and len(root.parts) > 2:
+                shutil.rmtree(root, onerror=_force_remove)
 
     # ------------------------------------------------------------------
     # runs
@@ -472,7 +472,8 @@ class Service:
                   force: bool = False, retaxonomy: bool = False) -> Job:
         entry = self._entry(cid)
         root = Path(entry["path"])
-        if not self.ai_status()["ready"] and mode != "stage":
+        needs_ai = mode != "stage" or stage in ("understand", "synthesize")
+        if needs_ai and not self.ai_status()["ready"]:
             raise ServiceError("Set up the AI first (Settings → AI).")
         commands = self.commands_for(entry, mode, stage, only, force, retaxonomy)
         titles = {"test": f"Test run on {TEST_RUN_SIZE} reels", "full": "Full run", "process": "Process downloaded reels",
@@ -636,8 +637,9 @@ class Service:
         if target == "folder":
             path = ws.root
         elif target in ("markdown", "json"):
-            path = Path(summary.get("outputs", {}).get(target) or "")
-            if not path or not path.exists():
+            value = (summary.get("outputs") or {}).get(target) or ""
+            path = Path(value)
+            if not value or not path.is_file():
                 raise ServiceError("Run the collection first: there's no handbook file yet.", 404)
         else:
             raise ServiceError("Unknown target.")
@@ -646,10 +648,29 @@ class Service:
 
 
 def open_path(path: Path) -> None:
+    """Open a folder, or a file in its default app. A file type with no app (often .md on Windows) is shown
+    selected in its folder instead, so the person can pick an app."""
     path = Path(path)
-    if sys.platform == "win32":
-        os.startfile(str(path))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(path)])
-    else:
-        subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if sys.platform == "win32":
+            try:
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            except OSError:
+                if not path.is_file():
+                    raise
+                subprocess.Popen(f'explorer /select,"{path}"')  # explorer wants exactly this quoting
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        raise ServiceError(f"Couldn't open {path}: {exc}") from exc
+
+
+def _force_remove(func, path, _exc_info) -> None:
+    """rmtree helper: clear the read-only flag (common on Windows for downloaded files) and try again."""
+    try:
+        os.chmod(path, 0o700)
+        func(path)
+    except OSError:
+        pass

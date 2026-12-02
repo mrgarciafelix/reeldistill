@@ -25,7 +25,7 @@ def client(tmp_path, monkeypatch):
     appdata = AppData(tmp_path / "data", models_dir=tmp_path / "models", library_dir=tmp_path / "library")
     service = Service(appdata)
     app = create_app(service, TOKEN)
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://127.0.0.1") as c:
         c.headers["Authorization"] = f"Bearer {TOKEN}"
         c.service = service
         yield c

@@ -395,7 +395,7 @@ function RunCard({
         )}
         <span className="small muted">
           {active
-            ? "You can close this screen: the run keeps going. Stopping keeps everything finished so far."
+            ? "You can leave this screen: the run keeps going. Stopping (or quitting the app) keeps everything finished so far."
             : job.status !== "done"
               ? "Finished reels are kept: continuing picks up where it stopped."
               : ""}

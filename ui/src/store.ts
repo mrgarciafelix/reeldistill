@@ -137,7 +137,16 @@ export function connectEvents() {
     if (ev.type === "hello") {
       const jobs: Record<string, Job> = {};
       for (const j of ev.jobs as Job[]) jobs[j.id] = j;
+      // After a reconnect, anything may have finished (or the engine restarted): refresh what depends on jobs.
+      const changed =
+        Object.keys(state.jobs).length > 0 &&
+        (Object.values(state.jobs).some((old) => !jobs[old.id] || jobs[old.id].status !== old.status) ||
+          Object.keys(jobs).some((id) => !state.jobs[id]));
       set({ jobs });
+      if (changed) {
+        bumpVersion();
+        refreshSetup();
+      }
     } else if (ev.type === "job") {
       upsertJob(ev.job as Job);
     } else if (ev.type === "log") {

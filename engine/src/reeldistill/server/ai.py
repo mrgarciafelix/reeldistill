@@ -85,9 +85,9 @@ def list_models(provider: str, key: str = "", settings_ai: dict | None = None) -
         url = (ai.get("ollama_url") or "http://localhost:11434").rstrip("/")
         try:
             resp = requests.get(f"{url}/api/tags", timeout=4)
-        except requests.RequestException as exc:
+            return [m.get("name", "") for m in resp.json().get("models", [])]
+        except (requests.RequestException, ValueError, AttributeError) as exc:
             raise KeyCheckError("Ollama isn't running on this computer.") from exc
-        return [m.get("name", "") for m in resp.json().get("models", [])]
     raise KeyCheckError(f"Unknown provider {provider!r}.")
 
 

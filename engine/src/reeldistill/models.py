@@ -14,6 +14,8 @@ from typing import Callable
 
 import requests
 
+from .store import replace_file
+
 log = logging.getLogger("reeldistill")
 
 HF = "https://huggingface.co"
@@ -79,7 +81,10 @@ def _size(session: requests.Session, url: str) -> int:
 
 def download(models_dir: Path, name: str, progress: Callable[[int, int], None] | None = None,
              should_stop: Callable[[], bool] | None = None) -> Path:
-    """Download model `name` into <models_dir>/<name>/. Calls progress(done_bytes, total_bytes)."""
+    """Download model `name` into <models_dir>/<name>/. Calls progress(done_bytes, total_bytes).
+
+    An interrupted download resumes: finished files are kept, and a half-downloaded file continues from where it
+    stopped (HTTP Range) when the server allows it."""
     repo = REPOS.get(name, name if "/" in name else "")
     if not repo:
         raise DownloadError(f"Unknown speech model {name!r}.")
@@ -90,28 +95,41 @@ def download(models_dir: Path, name: str, progress: Callable[[int, int], None] |
     session = requests.Session()
     try:
         files = _files(session, repo)
+        if "model.bin" not in files:
+            raise DownloadError(f"{repo} doesn't look like a faster-whisper model.")
+        urls = {f: f"{HF}/{repo}/resolve/main/{f}" for f in files}
+        sizes = {f: _size(session, u) for f, u in urls.items()}
     except requests.RequestException as exc:
         log.warning("Speech model lookup failed: %s", exc)
         raise DownloadError("Couldn't reach Hugging Face (huggingface.co), where the speech model is downloaded from. "
                             "Check your internet connection, then try again.") from exc
-    if "model.bin" not in files:
-        raise DownloadError(f"{repo} doesn't look like a faster-whisper model.")
-    urls = {f: f"{HF}/{repo}/resolve/main/{f}" for f in files}
-    sizes = {f: _size(session, u) for f, u in urls.items()}
     total = sum(sizes.values())
     done = 0
-    # Small files first so a cancelled download keeps nothing half-written but the big one.
+    # Small files first, so an interrupted download leaves at most the big file half-written (and that resumes).
     for f in sorted(files, key=lambda x: sizes.get(x, 0)):
         target = dest / f
         if target.exists() and sizes.get(f) and target.stat().st_size == sizes[f]:
             done += sizes[f]
             continue
         part = target.with_name(target.name + ".part")
+        have = part.stat().st_size if part.exists() else 0
+        if sizes.get(f) and have == sizes[f]:  # finished last time, just not renamed
+            replace_file(part, target)
+            done += have
+            continue
+        if sizes.get(f) and have > sizes[f]:  # a stale leftover: start that file again
+            have = 0
         try:
-            with session.get(urls[f], stream=True, timeout=60) as resp:
-                if resp.status_code != 200:
+            headers = {"Range": f"bytes={have}-"} if have else {}
+            with session.get(urls[f], stream=True, timeout=60, headers=headers) as resp:
+                if have and resp.status_code == 206:
+                    mode = "ab"
+                elif resp.status_code == 200:
+                    mode, have = "wb", 0
+                else:
                     raise DownloadError(f"Download of {f} failed (HTTP {resp.status_code}).")
-                with part.open("wb") as fh:
+                done += have
+                with part.open(mode) as fh:
                     for chunk in resp.iter_content(1 << 20):
                         if should_stop and should_stop():
                             raise Cancelled("Download cancelled.")
@@ -122,7 +140,11 @@ def download(models_dir: Path, name: str, progress: Callable[[int, int], None] |
         except requests.RequestException as exc:
             log.warning("Speech model download of %s failed: %s", f, exc)
             raise DownloadError("The download was interrupted. Try again: it continues where it stopped.") from exc
-        part.replace(target)
+        if sizes.get(f) and part.stat().st_size != sizes[f]:
+            got = part.stat().st_size
+            part.unlink(missing_ok=True)
+            raise DownloadError(f"The download of {f} was incomplete ({got} of {sizes[f]} bytes). Try again.")
+        replace_file(part, target)
     if progress:
         progress(total, total)
     log.info("Speech model %s downloaded to %s", name, dest)

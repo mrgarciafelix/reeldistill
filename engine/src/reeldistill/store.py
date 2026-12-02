@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -25,10 +26,30 @@ def file_sha1(path: Path) -> str:
     return h.hexdigest()
 
 
+def _retry(fn, attempts: int = 12):
+    """Run fn(), retrying briefly on PermissionError. On Windows a file that another process (the app reading it, an
+    antivirus scan) holds open for a moment can't be replaced or opened; a short wait is enough."""
+    for i in range(attempts):
+        try:
+            return fn()
+        except PermissionError:
+            if os.name != "nt" or i == attempts - 1:
+                raise
+            time.sleep(0.05 * (i + 1))
+
+
+def replace_file(src: str | Path, dst: str | Path) -> None:
+    """os.replace that waits out a reader or virus scanner briefly holding the destination open (Windows)."""
+    _retry(lambda: os.replace(src, dst))
+
+
 def read_json(path: Path, default: Any = None) -> Any:
-    try:
+    def load() -> Any:
         with path.open("r", encoding="utf-8") as fh:
             return json.load(fh)
+
+    try:
+        return _retry(load)
     except FileNotFoundError:
         return default
     except json.JSONDecodeError:
@@ -42,7 +63,7 @@ def write_json(path: Path, data: Any) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2, default=str)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -57,7 +78,7 @@ def write_text(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

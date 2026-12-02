@@ -14,6 +14,8 @@ from typing import Callable
 
 import requests
 
+from .. import control
+
 INSTALLER_URL = "https://ollama.com/download/OllamaSetup.exe"
 DOWNLOAD_PAGE = "https://ollama.com/download"
 
@@ -93,7 +95,7 @@ def install_windows(progress: Callable[[str, int, int], None], should_stop: Call
         with target.open("wb") as fh:
             for chunk in resp.iter_content(1 << 20):
                 if should_stop():
-                    raise RuntimeError("Cancelled.")
+                    raise control.Stopped()
                 fh.write(chunk)
                 done += len(chunk)
                 progress("Downloading Ollama", done, total)
@@ -114,7 +116,7 @@ def pull(url: str, model: str, progress: Callable[[str, int, int], None], should
             raise RuntimeError(f"Ollama couldn't download {model} (HTTP {resp.status_code}): {resp.text[:200]}")
         for raw in resp.iter_lines():
             if should_stop():
-                raise RuntimeError("Cancelled.")
+                raise control.Stopped()
             if not raw:
                 continue
             try:

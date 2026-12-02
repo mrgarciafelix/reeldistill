@@ -1,182 +1,124 @@
-# reeldistill
+# ReelDistill
 
-Turn an Instagram **saved collection** (reels, videos, carousels) into **one handbook**:
-the content of the whole collection, not "reel 1 + reel 2 + reel 3".
+Turn a saved Instagram collection into **one handbook**: every idea once, with the reels that said it, a
+fact-check, and the places where creators disagree. It's a desktop app for Windows with a screen for everything,
+setup included. There's no Python, ffmpeg or terminal to install.
 
-- reads **audio** (local speech-to-text), **images** (distinct frames and carousel slides: code, slides,
-  diagrams) and the **caption**
-- merges duplicates: every idea appears **once**, with every reel that said it as a source
-  (and the timestamp where it was said 🔊 or shown 👁️)
-- **fact-checks** each point: ✅ verified · 🟨 true with conditions · 💬 opinion · ❓ unverified ·
-  🕰️ outdated · ❌ incorrect, with the correction
-- surfaces **bias**: promotional reels, "always/never" overgeneralisations, single-source claims, reposts,
-  and a per-creator credibility table
-- shows **disagreements** between sources instead of averaging them away
-- free: runs locally + the Gemini free tier (or 100% local with Ollama). No ads, no accounts besides your own.
+- Reads what's **said** (speech recognition on your computer), what's **shown** (frames, slides, code on screen)
+  and the **caption** of every reel.
+- Merges duplicates: each point appears once, with every reel that made it as a source, down to the second.
+- **Fact-checks** each point and always says how: AI from its own knowledge, AI with a Google search, or you.
+- Shows **disagreements**, myths and corrections, single-source claims, promotional reels and reposts, and a
+  per-creator table.
+- Free to run: Google Gemini's free tier, or fully on your computer with Ollama.
 
-How it works, stage by stage: [ARCHITECTURE.md](ARCHITECTURE.md).
+## Install (Windows 10 or 11)
 
----
+1. Download `ReelDistill-Setup-<version>.exe` and run it. It installs for your Windows account only, with no
+   administrator rights.
+2. The app isn't code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Click
+   **More info → Run anyway**.
+3. Open ReelDistill from the Start menu or the desktop.
 
-## Install (Windows)
+The portable `ReelDistill-<version>-win-x64.zip` is the same app without an installer: unzip it anywhere and run
+`ReelDistill.exe`.
 
-Open **PowerShell**:
+## First start
 
-```powershell
-# 1. Prerequisites (skip what you already have), then open a NEW PowerShell window
-winget install -e --id Python.Python.3.12
-winget install -e --id Gyan.FFmpeg
-winget install -e --id Mozilla.Firefox
+A setup assistant walks you through four steps:
 
-# 2. Install reeldistill (from this folder, the one with pyproject.toml)
-cd path\to\reeldistill
-py -m venv .venv
-.venv\Scripts\Activate.ps1      # if blocked: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-pip install -e ".[all]"
+1. **Built-in tools.** A check that everything that comes with the app works.
+2. **Connect an AI.** Gemini is free: the app opens Google AI Studio, you create a key, and the app pastes it from
+   your clipboard and tests it. Ollama (on your computer) and paid providers work too.
+3. **Speech recognition.** A one-time download (about 500 MB, or 145 MB for the fast model). If it's interrupted,
+   it continues where it stopped.
+4. **Log in to Instagram.** Instagram's own login page opens in a window of its own. The app never sees your
+   password, and only keeps the session on your computer. Use the account that owns the collection.
 
-# 3. Free Gemini API key: https://aistudio.google.com/apikey → "Create API key"
-setx GEMINI_API_KEY "paste-your-key"
-#    setx only affects NEW terminals; for this one also run:
-$env:GEMINI_API_KEY = "paste-your-key"
-```
+Then create a collection: click **Choose a collection on Instagram**, open the collection in the window that
+appears, and click **Use this collection**. Or try the seven sample reels first, no Instagram needed.
 
-macOS/Linux: same steps with `python3 -m venv .venv && source .venv/bin/activate` and ffmpeg from
-brew/apt; any browser's cookies work there.
+## Using it
 
-**Instagram login.** Open instagram.com **in Firefox**, log in once, then close Firefox. reeldistill reads
-that session (it never sees your password). Chrome/Edge won't work on Windows: since Chrome 127 their
-cookies are encrypted so that no external program can read them. The alternative is exporting a
-`cookies.txt` with a browser extension and setting `[fetch] cookies_file`.
+- **Run.** Start with "Try 5 reels first": you see a real handbook in a few minutes before spending time and AI
+  quota on the whole collection. A run shows each step live, can be stopped at any time, and continues where it
+  stopped. If Gemini's free daily quota runs out, the run stops cleanly and tells you when to continue.
+- **Handbook.** Chapters, then where sources disagree, myths and corrections, unverified points and the creators.
+  Click a point to see its fact-check, sources (with a player that jumps to the right second) and code.
+- **Review.** Go through the points one by one and set your own verdict (keys 1 to 6). Your verdict wins over the
+  AI's, and the handbook files are rewritten.
+- **Reels.** Every reel with what was heard, seen and understood, and a button to redo just that one.
+- **Settings.** Per collection (language, chapters, what's included) and for the app (AI, speech, Instagram,
+  folders).
 
-## Use
+The handbook is also saved as Markdown and JSON in the collection's folder (`Documents\ReelDistill\<collection>\out`).
+Rerunning a collection after saving more reels only processes the new ones.
 
-1. Get the collection URL: on a computer, go to instagram.com → your profile → **Saved** → open the
-   collection → copy the address bar. It looks like
-   `https://www.instagram.com/<you>/saved/<collection-name>/<collection-id>/`.
-2. Run:
+## Privacy and safety
 
-```powershell
-reeldistill init dev-reels        # creates a workspace folder with a commented reeldistill.toml
-cd dev-reels
-reeldistill doctor                # checks ffmpeg, downloader, speech model, OCR, Gemini key + model
-reeldistill run "https://www.instagram.com/<you>/saved/<collection>/<id>/" --limit 5   # try 5 first
-reeldistill run "https://www.instagram.com/<you>/saved/<collection>/<id>/"             # then everything
-```
+- API keys are kept in Windows Credential Manager, never in a collection's files.
+- Downloads from Instagram wait between posts on purpose, so your account isn't flagged. The app has no setting to
+  make them faster.
+- On Gemini's free tier, Google may use what you send to improve its products. Choose Ollama if your collection is
+  private.
+- The fact-check is an AI review, calibrated to say "unverified" rather than guess. Treat it as a strong second
+  opinion; your own review is the final word.
 
-The handbook is `out\<collection>.md` (open it in VS Code with Markdown preview, Obsidian, or GitHub),
-plus `out\<collection>.json` with everything structured.
+## Where things are
 
-Everything is cached and resumable. Rerun the same command after adding reels to the collection: only the
-new reels are downloaded, transcribed and analysed, and points that were already fact-checked aren't checked
-again. If you hit the free daily quota, the run stops cleanly: rerun tomorrow.
+| What | Where |
+|---|---|
+| Collections and handbooks | `Documents\ReelDistill` (changeable in Settings → Library) |
+| Settings, Instagram session, logs | `%APPDATA%\ReelDistill` |
+| Speech models | `%LOCALAPPDATA%\ReelDistill\models` |
+| The app | `%LOCALAPPDATA%\Programs\ReelDistill` |
 
-### Other sources
-
-```powershell
-reeldistill run C:\path\to\videos                       # a folder of .mp4/.jpg (sub-folder = carousel)
-reeldistill run urls.txt                                # one reel/post URL per line
-reeldistill collections instagram-export.zip            # list the collections in Instagram's data export
-reeldistill run instagram-export.zip --collection "Dev tips"
-```
-
-In a local folder, `name.txt` or `name.json` next to `name.mp4` is used as the caption
-(`{"caption": "...", "author": "...", "url": "..."}`), and `name.srt` / `name.vtt` as the transcript.
-
-### Step by step
-
-`run` = `fetch` → `extract` → `understand` → `synthesize` → `render`. Each can be run alone, e.g.
-`reeldistill understand --only DAbc123 --force` to redo one reel, `reeldistill synthesize --retaxonomy` to
-rebuild the table of contents, `reeldistill status` to see progress.
-
-## The output
-
-Example (shortened):
-
-```
-# Dev tips: the distilled collection
-142 reels · 37 creators · 311 unique points from 590 raw claims (279 duplicates merged)
-
-## TL;DR …
-## Contents …
-## 3 React rendering and state
-### 👎 Don't
-- ✅ In React, don't use the array index as `key` for lists that can reorder; use a stable id.
-  verified · high confidence · 4 creators / 5 reels
-  - Why: React matches elements by key, so reordering reuses the wrong state.
-  - Sources differ: one creator says "never"; the others limit it to dynamic lists.
-  - Sources: @anna 0:04 🔊, 0:09 👁️ · @ben slide 2 👁️ · …
-## Where sources disagree …
-## Myths and corrections …     (what some reels say, and what's actually right)
-## Unverified, single-source points …
-## Sources and bias …          (per-creator table, promotional reels, reposts)
-## Appendix: every reel …
-```
-
-**Your own review wins.** Create `reviews.json` in the workspace to override any verdict, then run
-`reeldistill render`:
-
-```json
-{ "p-1a2b3c4d": { "status": "verified", "note": "Checked the React docs" } }
-```
-
-Point ids are the `<a id="p-…">` anchors in the Markdown; they stay the same across reruns.
-
-## Configuration (`reeldistill.toml`)
-
-The most useful keys (all are documented in the generated file):
-
-| Key | Default | |
-|---|---|---|
-| `collection.output_language` | `"English"` | e.g. `"Spanish"`: Spanish and English reels merge into one language |
-| `fetch.browser` / `fetch.cookies_file` | `"firefox"` / `""` | where your Instagram login comes from |
-| `fetch.sleep` | `"2-5"` | seconds between downloads; be gentle with your account |
-| `extract.asr_model` | `"small"` | `base` is faster, `medium`/`large-v3`/`turbo` are more accurate |
-| `extract.max_frames` | `16` | frames per video sent to the vision model |
-| `extract.ocr_engine` | `"auto"` | RapidOCR (installed with `[all]`) or Tesseract; `none` to skip |
-| `ai.provider` | `"gemini"` | `gemini`, `ollama`, `openai` (any OpenAI-compatible server), `anthropic` |
-| `ai.model` | `gemini-3.6-flash` | run `reeldistill doctor --models` to see what your key can use |
-| `ai.synth_model` | `""` | optionally a stronger model just for merging and fact-checking |
-| `ai.video_mode` | `"frames"` | `native` also sends the whole MP4 to Gemini |
-| `synthesize.grounded_verification` | `false` | Gemini only: fact-check with Google Search and list the pages used |
-
-### 100% local (no API at all)
-
-```powershell
-winget install -e --id Ollama.Ollama
-ollama pull qwen3-vl:8b          # vision model; ~6 GB, fits a 12 GB GPU (qwen3-vl:4b for 8 GB)
-```
-
-then in `reeldistill.toml`: `[ai] provider = "ollama"` (and optionally `model = "..."`).
-
-## Notes
-
-- **Speech model.** faster-whisper downloads the model the first time (`small` ≈ 0.5 GB) and runs on CPU;
-  with an NVIDIA GPU and CUDA libraries installed it uses the GPU, otherwise it falls back to CPU by itself.
-- **Free tier and privacy.** On Gemini's free tier Google may use what you send to improve its products.
-  For public reels that's usually fine; use Ollama if it isn't.
-- **The fact-check is an AI review**, calibrated to say "unverified" rather than guess, and labelled with
-  its method. Treat it as a strong second opinion, and use `reviews.json` for the final word.
-- **Instagram.** Downloading with your session is for your personal use. The defaults go slowly (gallery-dl
-  waits 6–12 s between requests plus 2–5 s between downloads). If Instagram complains, stop for a few hours
-  and rerun: already-downloaded posts are skipped.
+Uninstall from Windows Settings → Apps. It asks whether to delete the settings and speech model too; your
+collections are always kept.
 
 ## Troubleshooting
 
-| Symptom | Fix |
+| What you see | What to do |
 |---|---|
-| `ffmpeg not found` | `winget install Gyan.FFmpeg`, then open a new terminal |
-| "couldn't find that browser's cookies" / "DPAPI" / "app-bound" | log in to instagram.com in Firefox and close it, or use `cookies_file` |
-| `login required` / 401 | refresh the login in Firefox (sessions expire) |
-| 429 / `feedback_required` while fetching | Instagram rate limit: wait a few hours, rerun |
-| `Gemini model ... not found` | `reeldistill doctor --models`, pick one, set `[ai] model` |
-| "daily quota exhausted" | rerun after midnight Pacific time; finished work is cached |
-| speech model fails on GPU | set `[extract] asr_device = "cpu"` |
+| "Windows protected your PC" | More info → Run anyway (the app isn't code-signed yet). |
+| The engine doesn't start | The start screen has **Try again**, **Open the logs folder** and **Copy the details**. |
+| Instagram says the login expired | Settings → Instagram → Log in again. |
+| Instagram is rate-limiting | Stop, wait a few hours, run again: finished reels are kept. |
+| Speech recognition fails on the graphics card | Collection → Settings → "Use the graphics card for speech" → Never. |
 
-## Development
+## Building from source
+
+The repository has four parts:
+
+| Folder | What it is |
+|---|---|
+| `engine/` | The Python pipeline and the local API server the app talks to. Also a command-line tool: see [engine/README.md](engine/README.md). |
+| `ui/` | The interface (React + TypeScript + Vite). |
+| `desktop/` | The Electron shell: starts the engine, the start-up screen, the Instagram windows. |
+| `packaging/` | `build.py` (app folder, portable zip and installer), the NSIS script, the icon. |
 
 ```bash
-pip install -e ".[all,dev]"
-pytest            # 50+ tests: parsers, frame selection, providers against a fake HTTP server, synthesis, end-to-end
+# engine + interface, in a browser (no desktop features)
+pip install -e "engine[all,dev]"
+(cd ui && npm ci && npm run build)
+reeldistill ui
+
+# engine tests
+pytest engine/tests
+
+# the Windows app: dist/ReelDistill/, the portable zip and the installer
+python packaging/build.py          # works on Windows and Linux (cross-build); needs Python 3.13 and Node.js
 ```
 
-`--provider mock` runs the whole pipeline offline with a deterministic fake model (for testing only).
+`build.py` downloads Electron, Python for Windows, ffmpeg (LGPL build), the Microsoft C++ runtime and, when no
+`makensis` is installed, NSIS. It installs the engine's dependencies as Windows packages and fails if any DLL the
+app needs is missing.
+
+The GitHub Actions workflow (`.github/workflows/windows.yml`) builds the installer on Windows, installs it,
+runs the installed app end to end on the sample reels, uninstalls it, and attaches screenshots. Pushing a tag
+like `v0.2.0` publishes a release with the installer.
+
+## License
+
+MIT. ffmpeg is LGPL (its source is linked in `resources/runtime/ffmpeg/SOURCE.txt`), and the Microsoft C++ runtime
+files are redistributed under Microsoft's terms (`resources/runtime/python/VC_REDIST_LICENSE.txt`).

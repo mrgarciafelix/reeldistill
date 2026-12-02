@@ -30,7 +30,12 @@ export default function Setup() {
   const back = () => setStep(STEPS[Math.max(0, index - 1)]);
 
   const finish = async (then: "samples" | "new" | "home") => {
-    await api.put("/api/settings", { setup_done: true });
+    try {
+      await api.put("/api/settings", { setup_done: true });
+    } catch (e: any) {
+      toast(e.message, "error");
+      return false;
+    }
     await refreshSetup();
     if (then === "samples") {
       try {
@@ -46,6 +51,7 @@ export default function Setup() {
         go("");
       }
     } else go(then === "new" ? "?new=1" : "");
+    return true;
   };
 
   return (
@@ -263,8 +269,8 @@ function SpeechStep() {
     <>
       <h1>Speech recognition</h1>
       <p className="lead">
-        Turns what creators say into text, on your computer. The standard model is downloading now; you can keep going
-        while it finishes.
+        Turns what creators say into text, on your computer. It's a one-time download, and you can keep going while
+        it finishes.
       </p>
       <div className="mt-lg">
         <SpeechPicker speech={setup.speech} autoStart />
@@ -326,12 +332,12 @@ function InstagramStep() {
   );
 }
 
-function Done({ finish }: { finish: (then: "samples" | "new" | "home") => void }) {
+function Done({ finish }: { finish: (then: "samples" | "new" | "home") => Promise<boolean> }) {
   const setup = useStore((s) => s.setup)!;
   const [busy, setBusy] = useState("");
-  const run = (what: "samples" | "new" | "home") => {
+  const run = async (what: "samples" | "new" | "home") => {
     setBusy(what);
-    finish(what);
+    if (!(await finish(what))) setBusy("");
   };
   return (
     <>

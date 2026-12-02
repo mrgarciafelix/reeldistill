@@ -15,7 +15,6 @@ contextBridge.exposeInMainWorld("desktop", {
   instagramLogout: () => invoke("instagramLogout"),
   instagramSyncCookies: () => invoke("instagramSyncCookies"),
   openExternal: (url) => invoke("openExternal", String(url)),
-  openPath: (p) => invoke("openPath", String(p)),
   showItemInFolder: (p) => invoke("showItemInFolder", String(p)),
   pickFolder: (opts) => invoke("pickFolder", opts || {}),
   pickFile: (opts) => invoke("pickFile", opts || {}),

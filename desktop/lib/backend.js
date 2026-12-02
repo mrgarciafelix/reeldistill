@@ -83,6 +83,7 @@ class Backend {
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let ready = false;
       let proc;
       try {
         proc = spawn(where.python, args, { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -120,6 +121,7 @@ class Backend {
               this.port = info.port;
               this.url = `http://127.0.0.1:${info.port}/`;
               this.log(`Engine ready on ${this.url} (version ${info.version})`);
+              ready = !settled;
               finish(null, this.url);
             } catch (err) {
               finish(new Error(`The engine sent a bad start message: ${err.message}`));
@@ -130,9 +132,13 @@ class Backend {
           }
         }
       });
+      let errBuffer = "";
       proc.stderr.setEncoding("utf8");
       proc.stderr.on("data", (chunk) => {
-        for (const line of chunk.split(/\r?\n/)) {
+        errBuffer += chunk;
+        const lines = errBuffer.split(/\r?\n/);
+        errBuffer = lines.pop() || "";
+        for (const line of lines) {
           if (!line.trim()) continue;
           this.remember(line);
           this.log(`[engine] ${line}`);
@@ -143,21 +149,26 @@ class Backend {
         finish(new Error(err.code === "ENOENT" ? `Python wasn't found (${where.python}). Reinstalling ReelDistill fixes this.` : err.message));
       });
       proc.on("exit", (code, signal) => {
+        if (errBuffer.trim()) {
+          this.remember(errBuffer);
+          this.log(`[engine] ${errBuffer}`);
+          errBuffer = "";
+        }
         this.log(`Engine exited (code ${code}, signal ${signal || "none"})`);
-        const wasReady = settled;
-        this.proc = null;
+        if (this.proc === proc) this.proc = null;
         finish(new Error(`The engine stopped while starting (exit code ${code}).`));
-        if (wasReady && !this.quitting && this.onExit) this.onExit(code, signal);
+        if (ready && !this.quitting && this.onExit) this.onExit(code, signal);
       });
     });
   }
 
-  async request(method, apiPath, body) {
+  async request(method, apiPath, body, { timeoutMs = 60000 } = {}) {
     if (!this.url) throw new Error("The engine isn't running.");
     const res = await fetch(new URL(apiPath, this.url), {
       method,
       headers: { Authorization: `Bearer ${this.token}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await res.text();
     let data = null;

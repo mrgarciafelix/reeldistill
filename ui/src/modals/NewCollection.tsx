@@ -74,6 +74,8 @@ export default function NewCollection({
       const res = await desktop.instagramPickCollection({ username: ig.username });
       if (res.ok && res.url) setUrl(res.url);
       else if (res.error) setError(res.error);
+    } catch (e: any) {
+      setError(e.message || String(e));
     } finally {
       setBusy("");
     }
@@ -223,7 +225,7 @@ export default function NewCollection({
       {kind === "folder" && (
         <Field label="Folder" help="Videos and images. A sub-folder counts as one carousel. Same-name .txt/.json files are used as captions, .srt/.vtt as transcripts.">
           <div className="input-row">
-            <input type="text" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="C:\\Users\\you\\Videos\\reels" />
+            <input type="text" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="C:\Users\you\Videos\reels" />
             {desktop && (
               <Button
                 onClick={async () => {
@@ -245,7 +247,7 @@ export default function NewCollection({
             help="Request it in Instagram: Accounts Center → Your information and permissions → Export your information → JSON."
           >
             <div className="input-row">
-              <input type="text" value={exportPath} onChange={(e) => setExportPath(e.target.value)} onBlur={() => exportPath && inspectExport(exportPath)} placeholder="C:\\Users\\you\\Downloads\\instagram-export.zip" />
+              <input type="text" value={exportPath} onChange={(e) => setExportPath(e.target.value)} onBlur={() => exportPath && inspectExport(exportPath)} placeholder="C:\Users\you\Downloads\instagram-export.zip" />
               {desktop && (
                 <Button
                   onClick={async () => {

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api, type AIStatus, type Provider } from "../api";
 import { Button, Callout, Field, Modal } from "../components/ui";
 import { desktop, openExternal, readClipboard } from "../desktop";
-import { refreshSetup, toast } from "../store";
+import { refreshSetup, toast, useStore } from "../store";
 
 const KEY_PATTERNS: Record<string, RegExp> = {
   gemini: /AIza[0-9A-Za-z_-]{30,}/,
@@ -47,6 +47,7 @@ export default function AIKeyModal({
   const [done, setDone] = useState<string>("");
   const [baseUrl, setBaseUrl] = useState("");
   const pattern = KEY_PATTERNS[provider.id];
+  const keystore = useStore((s) => s.setup?.ai.keystore) || "your computer's credential manager";
 
   useEffect(() => {
     if (provider.id === "openai") {
@@ -154,7 +155,7 @@ export default function AIKeyModal({
                     <CheckCircle2 size={14} /> Found a key on your clipboard and pasted it.
                   </span>
                 ) : (
-                  `${provider.key_hint || ""}. It's stored in your computer's credential manager, not in a file.`
+                  `${provider.key_hint ? provider.key_hint + ". " : ""}It's kept in ${keystore}, never in a collection's files.`
                 )
               }
               error={error}

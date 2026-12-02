@@ -28,16 +28,19 @@ log = logging.getLogger("reeldistill.server")
 class TokenGuard:
     """Pure ASGI middleware: localhost Host header only, and a bearer token (or ?token=) for /api."""
 
-    def __init__(self, app, token: str):
+    HOSTS = ("127.0.0.1", "localhost", "::1")
+
+    def __init__(self, app, token: str, extra_hosts: tuple[str, ...] = ()):
         self.app = app
         self.token = token
+        self.hosts = self.HOSTS + tuple(extra_hosts)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         host = headers.get("host", "").rsplit(":", 1)[0].strip("[]")
-        if host not in ("127.0.0.1", "localhost", "::1", "testserver"):
+        if host not in self.hosts:
             return await _deny(send, 403, "forbidden host")
         path = scope.get("path", "")
         if path.startswith("/api/") and path not in ("/api/health",):
@@ -164,7 +167,7 @@ class TargetBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 def create_app(service: Service, token: str, static_dir: Path | None = None, on_shutdown=None,
-               on_ready=None) -> FastAPI:
+               on_ready=None, extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app):
         service.bus.bind(asyncio.get_running_loop())
@@ -505,4 +508,4 @@ def create_app(service: Service, token: str, static_dir: Path | None = None, on_
         def no_ui():
             return JSONResponse({"detail": "The interface isn't built. Run `npm run build` in ui/."}, status_code=404)
 
-    return TokenGuard(app, token)  # type: ignore[return-value]
+    return TokenGuard(app, token, extra_hosts)  # type: ignore[return-value]

@@ -80,6 +80,15 @@ export default function OllamaModal({ onClose }: { onClose: () => void }) {
             more and a 3–6 GB download. Without one, Gemini is much faster.
           </p>
           {error && <Callout tone="bad">{error}</Callout>}
+          {[liveInstall, livePull].map(
+            (j) =>
+              j &&
+              j.status === "failed" && (
+                <Callout key={j.id} tone="bad" title={`${j.title}: didn't finish`}>
+                  {j.message || "See the logs folder for details."}
+                </Callout>
+              ),
+          )}
 
           {liveInstall && isActive(liveInstall) ? (
             <div className="card">

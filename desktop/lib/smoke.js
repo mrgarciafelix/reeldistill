@@ -45,7 +45,20 @@ async function run({ win, backend, dir, log }) {
     const setup = await backend.request("GET", "/api/setup");
     report.tools = setup.tools;
     report.environment = setup.environment;
-    step("tools", { ok: setup.tools_ok });
+    // Everything the installer ships must load, speech recognition and the on-screen text reader included
+    // (they need native libraries).
+    const broken = setup.tools.filter((t) => t.ok !== true).map((t) => `${t.id}: ${t.detail}`);
+    report.tools_ok = broken.length === 0;
+    step("tools", { ok: report.tools_ok, broken });
+
+    // The key store: save a dummy key, read it back, forget it.
+    const saved = await backend.request("POST", "/api/ai/key", { provider: "gemini", key: "AIza-smoke-test-not-a-real-key-0000000000", force: true });
+    const ai = await backend.request("GET", "/api/ai");
+    await backend.request("DELETE", "/api/ai/key/gemini");
+    const forgotten = await backend.request("GET", "/api/ai");
+    report.keystore = { backend: ai.keystore, saved: !!(saved.status && ai.keys.gemini.configured), forgotten: !forgotten.keys.gemini.configured };
+    report.keystore.ok = report.keystore.saved && report.keystore.forgotten && (process.platform !== "win32" || ai.keystore === "Windows Credential Manager");
+    step("keystore", report.keystore);
 
     await backend.request("PUT", "/api/ai", { provider: "mock", model: "mock" });
     await backend.request("PUT", "/api/settings", { setup_done: true });
@@ -85,7 +98,7 @@ async function run({ win, backend, dir, log }) {
     await sleep(1500);
     await shot(win, dir, "05-reels");
 
-    report.ok = !!(job && job.status === "done" && hb && summary.handbook && summary.handbook.points > 0);
+    report.ok = !!(job && job.status === "done" && hb && summary.handbook && summary.handbook.points > 0 && report.tools_ok && report.keystore.ok);
     step("done", { ok: report.ok });
   } catch (err) {
     report.error = String(err && err.stack);

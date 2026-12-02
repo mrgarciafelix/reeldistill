@@ -102,7 +102,18 @@ Section "Uninstall"
   !insertmacro StopApp
   Delete "$SMPROGRAMS\${APPNAME}.lnk"
   Delete "$DESKTOP\${APPNAME}.lnk"
+  ; Remove the whole folder only when it's the app's own folder (it ends in \ReelDistill). If someone installed
+  ; into another folder with /D=, remove just the app's files there.
+  ${GetFileName} "$INSTDIR" $R0
+  StrCmp $R0 "${APPNAME}" 0 partial
   RMDir /r "$INSTDIR"
+  Goto removed
+  partial:
+  Delete "$INSTDIR\${EXE}"
+  Delete "$INSTDIR\${UNINSTALLER}"
+  RMDir /r "$INSTDIR\resources"
+  RMDir /r "$INSTDIR\locales"
+  removed:
   DeleteRegKey HKCU "${UNINSTKEY}"
   DeleteRegKey HKCU "Software\${APPNAME}"
   IfSilent keep

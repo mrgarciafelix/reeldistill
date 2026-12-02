@@ -5,7 +5,7 @@
 
 "use strict";
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, screen, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Backend } = require("./lib/backend");
@@ -76,6 +76,7 @@ if (!SMOKE_DIR && !app.requestSingleInstanceLock()) {
 const backend = new Backend(app, log);
 let mainWindow = null;
 let quitting = false;
+let crashes = []; // times of unexpected engine exits
 
 // ---------------------------------------------------------------------------
 // window state
@@ -83,11 +84,22 @@ let quitting = false;
 
 const stateFile = path.join(app.getPath("userData"), "window.json");
 function loadBounds() {
+  let b;
   try {
-    return JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    b = JSON.parse(fs.readFileSync(stateFile, "utf8"));
   } catch {
     return { width: 1280, height: 840 };
   }
+  // A window saved on a monitor that's gone would open off-screen: keep the size, drop the position.
+  const visible =
+    Number.isFinite(b.x) &&
+    Number.isFinite(b.y) &&
+    screen.getAllDisplays().some(({ workArea: a }) => b.x + 100 > a.x && b.y + 40 > a.y && b.x + 100 < a.x + a.width && b.y < a.y + a.height - 40);
+  if (!visible) {
+    delete b.x;
+    delete b.y;
+  }
+  return b;
 }
 function saveBounds() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -126,7 +138,21 @@ function createWindow() {
   });
   if (b.maximized) mainWindow.maximize();
   mainWindow.once("ready-to-show", () => mainWindow.show());
-  mainWindow.on("close", saveBounds);
+  let closeConfirmed = false;
+  mainWindow.on("close", (event) => {
+    saveBounds();
+    if (closeConfirmed || quitting || SMOKE_DIR || !backend.url) return;
+    // Closing the window quits the app, which stops a run: ask first.
+    event.preventDefault();
+    confirmClose()
+      .catch(() => true)
+      .then((ok) => {
+        if (ok && mainWindow && !mainWindow.isDestroyed()) {
+          closeConfirmed = true;
+          mainWindow.close();
+        }
+      });
+  });
   mainWindow.on("closed", () => (mainWindow = null));
   mainWindow.on("focus", () => {
     if (mainWindow && !mainWindow.webContents.isLoading()) mainWindow.webContents.send("rd:focus");
@@ -161,6 +187,30 @@ function createWindow() {
     log(`Renderer gone: ${details.reason}`);
     if (!quitting && backend.url && details.reason !== "clean-exit") setTimeout(loadInterface, 500);
   });
+}
+
+async function confirmClose() {
+  let jobs = [];
+  try {
+    jobs = await backend.request("GET", "/api/jobs", undefined, { timeoutMs: 3000 });
+  } catch {
+    return true; // the engine is gone: nothing to stop
+  }
+  const running = jobs.filter((j) => j.status === "running" || j.status === "queued");
+  if (!running.length || !mainWindow) return true;
+  const job = running[0];
+  const what = job.meta && job.meta.collection ? `${job.title} (${job.meta.collection})` : job.title;
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    buttons: ["Keep it running", "Stop and quit"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title: APP_NAME,
+    message: "Something is still running",
+    detail: `${what} hasn't finished. Quitting stops it. Everything finished so far is kept, and the next run continues from there.`,
+  });
+  return response === 1;
 }
 
 function isEngineUrl(url) {
@@ -200,6 +250,14 @@ async function boot() {
   }
   backend.onExit = async (code) => {
     if (quitting) return;
+    // Restart after a crash, but not in a loop: three crashes in three minutes show the error screen instead.
+    const now = Date.now();
+    crashes = crashes.filter((t) => now - t < 180000).concat(now);
+    if (crashes.length >= 3) {
+      log("The engine keeps stopping; showing the error screen.");
+      await showShell({ error: `The engine stopped unexpectedly (exit code ${code}) several times.`, details: backend.details() });
+      return;
+    }
     log("The engine stopped unexpectedly; restarting it.");
     await showShell({ status: "The engine stopped. Restarting it…" });
     boot();
@@ -215,6 +273,7 @@ ipcMain.on("shell:action", async (event, action) => {
   if (action === "retry") {
     await backend.stop().catch(() => undefined);
     backend.quitting = false;
+    crashes = [];
     boot();
   } else if (action === "logs") {
     shell.openPath(logDir);
@@ -270,7 +329,6 @@ handle("instagramSyncCookies", async () => !!(await instagram.syncToEngine(backe
 handle("openExternal", async (url) => {
   if (/^https?:\/\//i.test(url)) await shell.openExternal(url);
 });
-handle("openPath", async (p) => shell.openPath(p));
 handle("showItemInFolder", async (p) => shell.showItemInFolder(p));
 handle("pickFolder", async (opts = {}) => {
   const r = await dialog.showOpenDialog(mainWindow, { title: opts.title, defaultPath: opts.defaultPath, properties: ["openDirectory", "createDirectory"] });

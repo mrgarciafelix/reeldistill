@@ -72,10 +72,15 @@ def _merge(base: dict, extra: dict) -> dict:
     return out
 
 
+WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
 def slugify(text: str) -> str:
     s = re.sub(r"[^\w\- ]+", "", text or "", flags=re.UNICODE).strip().replace(" ", "-")
-    s = re.sub(r"-{2,}", "-", s).strip("-")
-    return s[:60] or "collection"
+    s = re.sub(r"-{2,}", "-", s).strip("-")[:60].strip("-")
+    if s.lower() in WINDOWS_RESERVED:  # Windows can't create a folder called CON, NUL, COM1…
+        s += "-collection"
+    return s or "collection"
 
 
 class AppData:
