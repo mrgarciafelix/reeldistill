@@ -171,6 +171,7 @@ def create_app(service: Service, token: str, static_dir: Path | None = None, on_
         if on_ready:
             on_ready()
         yield
+        service.bus.close()
         service.jobs.stop_all()
 
     app = FastAPI(title="ReelDistill", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
@@ -192,6 +193,7 @@ def create_app(service: Service, token: str, static_dir: Path | None = None, on_
     @app.post("/api/shutdown")
     def shutdown():
         service.jobs.stop_all()
+        service.bus.close()
         if on_shutdown:
             on_shutdown()
         return {"ok": True}
@@ -478,7 +480,7 @@ def create_app(service: Service, token: str, static_dir: Path | None = None, on_
             try:
                 hello = {"type": "hello", "jobs": [j.snapshot() for j in service.jobs.list()]}
                 yield f"data: {json.dumps(hello, default=str)}\n\n"
-                while True:
+                while not service.bus.closed:
                     if await request.is_disconnected():
                         break
                     try:
@@ -486,6 +488,8 @@ def create_app(service: Service, token: str, static_dir: Path | None = None, on_
                     except asyncio.TimeoutError:
                         yield ": ping\n\n"
                         continue
+                    if ev.get("type") == "bye":
+                        break
                     yield f"data: {json.dumps(ev, default=str)}\n\n"
             finally:
                 service.bus.unsubscribe(q)

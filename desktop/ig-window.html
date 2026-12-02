@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'" />
+    <title>ReelDistill</title>
+    <style>
+      :root { color-scheme: light dark; --accent: #5b4bdb; --muted: #6f6f7b; --line: #e6e6ea; --bg: #ffffff; --text: #17171c; --soft: #eeecfd; }
+      @media (prefers-color-scheme: dark) { :root { --accent: #8b7ff5; --muted: #9a9aa6; --line: #2c2c35; --bg: #1a1a20; --text: #ececf1; --soft: #26223f; } }
+      html, body { margin: 0; height: 64px; overflow: hidden; background: var(--bg); color: var(--text);
+        font: 13.5px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+      .bar { height: 63px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; padding: 0 14px; box-sizing: border-box; }
+      .mark { width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #6b5cf0, #2bb3c0); flex: none; display: grid; place-items: center; color: white; font-weight: 700; }
+      .text { flex: 1; min-width: 0; }
+      .title { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .sub { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      button { font: inherit; border-radius: 8px; padding: 7px 14px; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--text); }
+      button.primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 600; }
+      button:disabled { opacity: 0.45; cursor: default; }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <div class="mark">R</div>
+      <div class="text">
+        <div class="title" id="title"></div>
+        <div class="sub" id="sub"></div>
+      </div>
+      <button id="back" class="hidden" title="Back">←</button>
+      <button id="cancel">Cancel</button>
+      <button id="choose" class="primary hidden" disabled>Use this collection</button>
+    </div>
+    <script>
+      const mode = new URLSearchParams(location.search).get("mode") || "login";
+      const $ = (id) => document.getElementById(id);
+      const set = (title, sub) => { $("title").textContent = title; $("sub").textContent = sub; };
+      if (mode === "pick") {
+        $("choose").classList.remove("hidden");
+        $("back").classList.remove("hidden");
+        set("Open the collection you want to distill", "On Instagram: your profile → Saved → the collection. Then click “Use this collection”.");
+      } else {
+        set("Log in to Instagram", "Use the account that owns your saved collections. ReelDistill never sees your password.");
+      }
+      $("cancel").onclick = () => igBar.action("cancel");
+      $("choose").onclick = () => igBar.action("choose");
+      $("back").onclick = () => igBar.action("back");
+      igBar.onState((s) => {
+        if (s.mode === "login" && s.loggedIn) set("You're logged in", "Saving the session… this window closes by itself.");
+        if (s.mode === "pick") {
+          $("choose").disabled = !s.collection;
+          if (s.collection) set(`“${s.collection.title}”`, `@${s.collection.username} · click “Use this collection” to distill it`);
+          else if (/\/saved\/?$/.test(s.url || "")) set("Now open one of your collections", "Click the collection you want. Then click “Use this collection”.");
+          else if (/accounts\/login/.test(s.url || "")) set("Log in first", "Use the account that owns the collection.");
+          else set("Open the collection you want to distill", "On Instagram: your profile → Saved → the collection. Then click “Use this collection”.");
+        }
+      });
+    </script>
+  </body>
+</html>

@@ -43,6 +43,7 @@ class EventBus:
 
     def __init__(self) -> None:
         self._subs: set[asyncio.Queue] = set()
+        self.closed = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.Lock()
 
@@ -58,6 +59,11 @@ class EventBus:
     def unsubscribe(self, q: asyncio.Queue) -> None:
         with self._lock:
             self._subs.discard(q)
+
+    def close(self) -> None:
+        """End every open event stream (the server is shutting down)."""
+        self.closed = True
+        self.publish({"type": "bye"})
 
     def publish(self, event: dict) -> None:
         loop = self._loop

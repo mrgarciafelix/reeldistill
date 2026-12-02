@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:" />
+    <title>ReelDistill</title>
+    <style>
+      :root { color-scheme: light dark; --bg: #f6f6f8; --panel: #fff; --text: #17171c; --muted: #7a7a86; --accent: #5b4bdb; --line: #e6e6ea; --bad: #d64545; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #111115; --panel: #1a1a20; --text: #ececf1; --muted: #8a8a96; --accent: #8b7ff5; --line: #2c2c35; --bad: #f06a6a; } }
+      html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+      .wrap { height: 100%; display: grid; place-items: center; padding: 24px; box-sizing: border-box; }
+      .card { width: min(560px, 100%); text-align: center; }
+      .mark { width: 56px; height: 56px; border-radius: 16px; margin: 0 auto 18px; background: linear-gradient(135deg, #6b5cf0, #2bb3c0); display: grid; place-items: center; }
+      .mark svg { width: 28px; height: 28px; }
+      h1 { font-size: 22px; margin: 0 0 6px; }
+      p { color: var(--muted); margin: 0; line-height: 1.5; }
+      .bar { height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; margin: 22px auto 0; width: 220px; }
+      .bar div { height: 100%; width: 40%; background: var(--accent); border-radius: 4px; animation: slide 1.2s ease-in-out infinite; }
+      @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+      .error { display: none; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px 24px; }
+      .error h1 { color: var(--bad); }
+      pre { max-height: 220px; overflow: auto; font: 12px Consolas, "Cascadia Code", monospace; background: var(--bg); border-radius: 8px; padding: 10px; white-space: pre-wrap; word-break: break-word; color: var(--muted); margin: 14px 0 0; }
+      .row { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+      button { font: inherit; border-radius: 8px; padding: 8px 16px; cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+      details summary { cursor: pointer; color: var(--muted); margin-top: 14px; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card" id="starting">
+        <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.94 14.06 8 20l-1.94-5.94L0 12l6.06-1.94L8 4l1.94 6.06L16 12z" transform="translate(4 0)"/></svg></div>
+        <h1>ReelDistill</h1>
+        <p id="status">Starting…</p>
+        <div class="bar"><div></div></div>
+      </div>
+      <div class="card error" id="error">
+        <h1>ReelDistill couldn't start</h1>
+        <p id="message"></p>
+        <div class="row">
+          <button class="primary" onclick="rdShell.retry()">Try again</button>
+          <button onclick="rdShell.openLogs()">Open the logs folder</button>
+          <button onclick="rdShell.copy()">Copy the details</button>
+          <button onclick="rdShell.quit()">Quit</button>
+        </div>
+        <details><summary>Details</summary><pre id="details"></pre></details>
+      </div>
+    </div>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      rdShell.onState((s) => {
+        if (s.error) {
+          $("starting").style.display = "none";
+          $("error").style.display = "block";
+          $("message").textContent = s.error;
+          $("details").textContent = s.details || "";
+        } else {
+          $("error").style.display = "none";
+          $("starting").style.display = "block";
+          $("status").textContent = s.status || "Starting…";
+        }
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,106 @@
+name: Windows app
+
+# Builds the installer on a real Windows machine, installs it, runs the app end to end on the sample reels (offline
+# mock AI), and keeps the installer and screenshots as artifacts. A tag like v0.2.0 also publishes a release.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Engine tests (Windows)
+        run: |
+          python -m pip install --upgrade pip uv
+          python -m pip install -e "engine[all,dev]"
+          python -m pytest -q engine/tests
+
+      - name: Build the interface
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build the app, the zip and the installer
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python packaging/build.py --skip-ui
+
+      - name: Install it (silent, per user)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist/ReelDistill-Setup-*.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -PassThru
+          $p.WaitForExit()
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\ReelDistill\ReelDistill.exe")) { throw "the installer didn't install the app" }
+
+      - name: Run the installed app end to end
+        shell: pwsh
+        run: |
+          $env:REELDISTILL_DATA_DIR = "$env:RUNNER_TEMP\rd-data"
+          $env:REELDISTILL_LIBRARY_DIR = "$env:RUNNER_TEMP\rd-library"
+          $out = "$env:GITHUB_WORKSPACE\smoke"
+          $p = Start-Process "$env:LOCALAPPDATA\Programs\ReelDistill\ReelDistill.exe" -ArgumentList "--smoke-test=$out" -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(1200000)) { Stop-Process -Id $p.Id -Force; throw "the app didn't finish in 20 minutes" }
+          Copy-Item "$env:APPDATA\ReelDistill\desktop\logs\desktop.log" $out -ErrorAction SilentlyContinue
+          Copy-Item "$env:RUNNER_TEMP\rd-data\logs\*" $out -ErrorAction SilentlyContinue
+          if (Test-Path "$out\smoke.json") { Get-Content "$out\smoke.json" }
+          if ($p.ExitCode -ne 0) { throw "the end-to-end check failed (exit code $($p.ExitCode))" }
+
+      - name: Uninstall it
+        shell: pwsh
+        run: |
+          $u = "$env:LOCALAPPDATA\Programs\ReelDistill\Uninstall ReelDistill.exe"
+          $p = Start-Process $u -ArgumentList '/S' -PassThru
+          $p.WaitForExit()
+          Start-Sleep -Seconds 5
+          if (Test-Path "$env:LOCALAPPDATA\Programs\ReelDistill\ReelDistill.exe") { throw "the uninstaller left the app behind" }
+
+      - name: Keep the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: end-to-end-check
+          path: smoke/
+          if-no-files-found: ignore
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReelDistill-windows
+          path: |
+            dist/ReelDistill-Setup-*.exe
+            dist/ReelDistill-*-win-x64.zip
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ReelDistill-Setup-*.exe
+            dist/ReelDistill-*-win-x64.zip
+          body_path: packaging/RELEASE_NOTES.md

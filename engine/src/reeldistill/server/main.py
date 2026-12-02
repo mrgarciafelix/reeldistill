@@ -115,6 +115,7 @@ def serve(port: int = 0, data_dir: str | None = None, static_dir: str | None = N
             while not server.should_exit:
                 if not _alive(parent_pid):
                     log.info("The app closed; shutting down.")
+                    service.bus.close()
                     service.jobs.stop_all()
                     server.should_exit = True
                     return

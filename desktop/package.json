@@ -1,0 +1,13 @@
+{
+  "name": "reeldistill",
+  "productName": "ReelDistill",
+  "version": "0.2.0",
+  "description": "Turn saved Instagram collections into one fact-checked handbook.",
+  "main": "main.js",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check main.js && node --check preload.js && node --check ig-preload.js && node --check lib/backend.js && node --check lib/instagram.js && node --check lib/smoke.js"
+  }
+}
