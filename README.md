@@ -115,8 +115,9 @@ python packaging/build.py          # works on Windows and Linux (cross-build); n
 app needs is missing.
 
 The GitHub Actions workflow (`.github/workflows/windows.yml`) builds the installer on Windows, installs it,
-runs the installed app end to end on the sample reels, uninstalls it, and attaches screenshots. Pushing a tag
-like `v0.2.0` publishes a release with the installer.
+runs the installed app end to end on the sample reels, uninstalls it, and attaches screenshots. When that passes
+on a push to `main`, the installer is published as the release for the app's version (`v` plus the version in
+`desktop/package.json`); bump the version for a new release.
 
 ## License
 
