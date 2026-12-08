@@ -13,6 +13,7 @@ import logging
 import os
 import random
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,9 +68,10 @@ class FatalProviderError(StopRun):
 
 
 class RetryableError(ProviderError):
-    def __init__(self, msg: str, retry_after: float | None = None):
+    def __init__(self, msg: str, retry_after: float | None = None, max_attempts: int | None = None):
         super().__init__(msg)
         self.retry_after = retry_after
+        self.max_attempts = max_attempts  # fewer attempts than usual for this kind of failure
 
 
 class HTTPError(ProviderError):
@@ -228,8 +230,9 @@ class Provider:
                 return self._call(system=system, prompt=prompt, images=list(images), video=video, tools=tools,
                                   payload=payload, task=task, max_tokens=max_tokens)
             except RetryableError as exc:
-                if attempt == attempts - 1:
-                    raise ProviderError(f"{task}: giving up after {attempts} attempts: {exc}") from exc
+                limit = min(attempts, exc.max_attempts or attempts)
+                if attempt >= limit - 1:
+                    raise ProviderError(f"{task}: giving up after {attempt + 1} attempts: {exc}") from exc
                 delay = exc.retry_after if exc.retry_after else min(120.0, 2.0 * (2 ** attempt))
                 delay += random.uniform(0, 1.5)
                 log.warning("%s: %s — retrying in %.0fs", task, str(exc)[:160], delay)
@@ -392,6 +395,10 @@ class OllamaProvider(Provider):
     name = "ollama"
     interleave_images = False
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._device_checked = False
+
     def _call(self, *, system, prompt, images, video, tools, payload, task, max_tokens) -> tuple[str, dict]:
         user: dict[str, Any] = {"role": "user", "content": self._label_list(images) + prompt}
         if images:
@@ -399,16 +406,21 @@ class OllamaProvider(Provider):
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, user],
-            "stream": False,
+            "stream": True,
             "options": {"num_ctx": int(self.cfg.ollama_num_ctx), "num_predict": int(max_tokens)},
         }
         if "format" not in self.dropped_params:
             body["format"] = "json"
         if "think" not in self.dropped_params:
             body["think"] = bool(self.cfg.ollama_think)
+        if not self._device_checked:
+            self._device_checked = True
+            timer = threading.Timer(45.0, self._warn_if_on_processor)
+            timer.daemon = True
+            timer.start()
         url = self.cfg.ollama_url.rstrip("/") + "/api/chat"
         try:
-            data = self._post(url, headers={"Content-Type": "application/json"}, body=body)
+            content, final = self._stream(url, body)
         except HTTPError as exc:
             if exc.status == 404 or re.search(r"model .*not found", exc.text, re.I):
                 raise FatalProviderError(f"Ollama model {self.model!r} isn't installed: run `ollama pull {self.model}`.") from exc
@@ -419,14 +431,67 @@ class OllamaProvider(Provider):
                     return self._call(system=system, prompt=prompt, images=images, video=video, tools=tools,
                                       payload=payload, task=task, max_tokens=max_tokens)
             raise
-        except RetryableError as exc:
-            if "network error" in str(exc):
-                raise FatalProviderError(f"Can't reach Ollama at {self.cfg.ollama_url}. Is it running (`ollama serve`)?") from exc
-            raise
-        msg = data.get("message") or {}
-        if data.get("done_reason") == "length":
+        if final.get("done_reason") == "length":
             raise Truncated(task)
-        return msg.get("content", ""), {"usage": {"prompt": data.get("prompt_eval_count"), "output": data.get("eval_count")}}
+        return content, {"usage": {"prompt": final.get("prompt_eval_count"), "output": final.get("eval_count")}}
+
+    def _stream(self, url: str, body: dict) -> tuple[str, dict]:
+        """Ollama sends its answer piece by piece, so a slow computer is fine as long as pieces keep coming. Only a
+        silence longer than ollama_timeout counts as a timeout (reading many frames on a processor can take minutes
+        before the first piece). A model that went silent once usually does again, so that's retried only once."""
+        wait = float(self.cfg.ollama_timeout)
+        quiet = f"timeout: the local AI model sent nothing for {wait / 60:.0f} minutes"
+        try:
+            resp = self.session.post(url, json=body, stream=True, timeout=(15, wait))
+        except requests.Timeout as exc:
+            raise RetryableError(quiet, max_attempts=2) from exc
+        except requests.ConnectionError as exc:
+            raise FatalProviderError(f"Can't reach Ollama at {self.cfg.ollama_url}. Is it running (`ollama serve`)?") from exc
+        with resp:
+            if resp.status_code >= 400:
+                text = resp.text or ""
+                if resp.status_code in (408, 429, 500, 502, 503, 504):
+                    raise RetryableError(f"HTTP {resp.status_code}: {text[:300]}")
+                raise HTTPError(resp.status_code, text)
+            parts: list[str] = []
+            final: dict = {}
+            try:
+                for raw in resp.iter_lines():
+                    control.check_stop()
+                    if not raw:
+                        continue
+                    try:
+                        chunk = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if chunk.get("error"):
+                        raise RetryableError(f"Ollama: {str(chunk['error'])[:300]}")
+                    piece = (chunk.get("message") or {}).get("content")
+                    if piece:
+                        parts.append(piece)
+                    if chunk.get("done"):
+                        final = chunk
+                        break
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                raise RetryableError(quiet, max_attempts=2) from exc
+        if not final:
+            raise RetryableError("Ollama stopped before finishing its answer")
+        return "".join(parts), final
+
+    def _warn_if_on_processor(self) -> None:
+        """Without a graphics card, Ollama is several times slower: say so once, with what to do about it."""
+        try:
+            resp = requests.get(self.cfg.ollama_url.rstrip("/") + "/api/ps", timeout=10)
+            models = resp.json().get("models", [])
+        except Exception:
+            return
+        names = {self.model, self.model + ":latest"}
+        for m in models:
+            if m.get("name") in names or m.get("model") in names:
+                if not m.get("size_vram"):
+                    log.warning("Ollama is running %s on the processor only (no graphics card memory), so each reel "
+                                "can take several minutes. Gemini (free) is much faster: Settings → AI.", self.model)
+                return
 
     def list_models(self) -> list[str]:
         data = self._get(self.cfg.ollama_url.rstrip("/") + "/api/tags")

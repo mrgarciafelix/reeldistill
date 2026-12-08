@@ -2,8 +2,10 @@
 subtitle files. faster-whisper itself is replaced by a stand-in, so no model download is needed."""
 
 import shutil
+import wave
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from fixtures import make_local_collection
@@ -36,6 +38,8 @@ class FakeWhisper:
         FakeWhisper.loads.append((src, kwargs))
 
     def transcribe(self, audio, **kwargs):
+        # The samples, never a file path: faster-whisper's own file decoder breaks with current PyAV.
+        assert isinstance(audio, np.ndarray) and audio.dtype == np.float32 and audio.ndim == 1, type(audio)
         FakeWhisper.calls.append((audio, kwargs))
         return iter([Seg(0.0, 1.5, "Use keys, not array indexes."),
                      Seg(1.5, 2.0, "  "),                                             # empty: dropped
@@ -64,7 +68,11 @@ def test_transcriber_loads_once_and_cleans_segments(tmp_path, fake_whisper):
     cfg.asr_models_dir = str(tmp_path / "models")
     cfg.asr_device = "cpu"
     wav = tmp_path / "audio.wav"
-    wav.write_bytes(b"RIFF")
+    with wave.open(str(wav), "wb") as w:  # what media.extract_audio writes: 16 kHz, mono, 16-bit
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes((np.sin(np.arange(16000) / 5) * 16000).astype("<i2").tobytes())
     transcriber = asr.Transcriber(cfg)
 
     out = transcriber.transcribe(wav)
@@ -74,6 +82,25 @@ def test_transcriber_loads_once_and_cleans_segments(tmp_path, fake_whisper):
 
     transcriber.transcribe(wav)
     assert len(fake_whisper.loads) == 1 and len(fake_whisper.calls) == 2
+    audio = fake_whisper.calls[0][0]
+    assert audio.shape == (16000,) and 0.45 < float(np.abs(audio).max()) < 0.5
+
+
+def test_read_wav_matches_what_ffmpeg_writes(tmp_path):
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs ffmpeg")
+    import subprocess
+
+    from reeldistill.media import extract_audio
+
+    video = tmp_path / "tone.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-ac", "2",
+                    "-c:a", "aac", str(video)], check=True)
+    wav = tmp_path / "tone.wav"
+    assert extract_audio(video, wav, "ffmpeg")
+    audio = asr.read_wav(wav)
+    assert audio.dtype == np.float32 and audio.ndim == 1
+    assert abs(len(audio) / 16000 - 2.0) < 0.1 and 0.01 < float(np.abs(audio).max()) <= 1.0
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")

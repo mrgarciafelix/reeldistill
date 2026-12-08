@@ -245,9 +245,17 @@ function Waiting({ w }: { w: { seconds: number; since: number; reason: string } 
   const left = Math.max(0, Math.round(w.seconds - (now - w.since)));
   return (
     <div className="row small muted" title={w.reason}>
-      <Hourglass size={14} /> The AI asked us to slow down. Continuing {left > 0 ? `in ${left} s` : "now"}… nothing to do on your side.
+      <Hourglass size={14} /> {waitingReason(w.reason)} Trying again {left > 0 ? `in ${left} s` : "now"}… nothing to do on your
+      side.
     </div>
   );
+}
+
+/** Why the app is waiting, from the retry's technical reason: a rate limit, a slow answer, or anything else. */
+export function waitingReason(reason: string): string {
+  if (/HTTP 429|quota|rate.?limit|resource.?exhausted/i.test(reason || "")) return "The AI asked us to slow down.";
+  if (/timeout|timed out|sent nothing/i.test(reason || "")) return "The AI took too long to answer.";
+  return "The AI had a hiccup.";
 }
 
 function counterLine(job: Partial<Job>): string {

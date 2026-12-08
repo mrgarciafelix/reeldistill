@@ -69,6 +69,7 @@ class AICfg:
     ollama_url: str = "http://localhost:11434"
     ollama_num_ctx: int = 32768
     ollama_think: bool = False
+    ollama_timeout: float = 1200.0      # seconds the local model may stay silent (reading frames on a CPU is slow)
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key_env: str = "OPENAI_API_KEY"
     anthropic_api_key_env: str = "ANTHROPIC_API_KEY"

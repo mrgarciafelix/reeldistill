@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import sys
+import wave
 from pathlib import Path
 
 from .config import ExtractCfg
@@ -127,15 +128,16 @@ class Transcriber:
         kwargs = {"vad_filter": True, "beam_size": 5}
         if self.cfg.asr_language:
             kwargs["language"] = self.cfg.asr_language
+        audio = read_wav(wav)
         try:
-            segments, info = self._model.transcribe(str(wav), **kwargs)
+            segments, info = self._model.transcribe(audio, **kwargs)
             segments = list(segments)
         except RuntimeError as exc:
             if self._device != "cpu" and re.search(r"cuda|cudnn|cublas", str(exc), re.I):
                 log.warning("GPU transcription failed (%s); retrying on CPU.", exc)
                 self._device, self._model = "cpu", None
                 self._model = self._load("cpu", "int8")
-                segments, info = self._model.transcribe(str(wav), **kwargs)
+                segments, info = self._model.transcribe(audio, **kwargs)
                 segments = list(segments)
             else:
                 raise
@@ -176,3 +178,22 @@ def _windows_safe_model(src: str) -> tuple[str, dict | None]:
     log.info("Loading the speech model through memory (its folder's name has non-ASCII characters).")
     return src, {p.name: p.read_bytes() for p in Path(src).iterdir()
                  if p.is_file() and not p.name.endswith(".part")}
+
+
+def read_wav(path: Path):
+    """The 16 kHz mono 16-bit WAV that media.extract_audio writes, as float32 samples in [-1, 1]: the form
+    faster-whisper takes directly. Handing it the samples keeps its own decoder out of the way, which calls PyAV
+    with an argument newer PyAV no longer accepts ("open() got an unexpected keyword argument 'metadata_errors'")."""
+    import numpy as np
+
+    with wave.open(str(path), "rb") as w:
+        channels, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
+        data = w.readframes(w.getnframes())
+    if width != 2:
+        raise ValueError(f"expected 16-bit audio in {Path(path).name}, got {8 * width}-bit")
+    if rate != 16000:
+        raise ValueError(f"expected 16 kHz audio in {Path(path).name}, got {rate} Hz")
+    audio = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+    if channels > 1:
+        audio = audio.reshape(-1, channels).mean(axis=1)
+    return audio

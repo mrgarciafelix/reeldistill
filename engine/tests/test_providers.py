@@ -185,3 +185,130 @@ def test_auth_failure_is_fatal(fake, ai, tmp_path):
     with pytest.raises(FatalProviderError, match="doctor --models"):
         GeminiProvider(ai, "zzz", tmp_path).generate_json(task="t", system="s", prompt="p")
     assert len(fake.requests) == 2  # no retries on fatal errors
+
+
+class StreamingOllama:
+    """Enough of Ollama for the streaming chat: replies are lists of (delay_seconds, chunk) lines, or (status, body)."""
+
+    def __init__(self):
+        self.replies: list = []
+        self.requests: list[dict] = []
+        self.ps: dict = {"models": []}
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                data = json.dumps(fake.ps).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                fake.requests.append(json.loads(self.rfile.read(n) or b"{}"))
+                reply = fake.replies.pop(0)
+                if isinstance(reply, tuple):
+                    status, body = reply
+                    data = json.dumps(body).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                try:
+                    for delay, chunk in reply:
+                        threading.Event().wait(delay)  # a real pause: the ai fixture turns time.sleep off
+                        line = json.dumps(chunk).encode() + b"\n"
+                        self.wfile.write(f"{len(line):x}\r\n".encode() + line + b"\r\n")
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def piece(text):
+    return {"message": {"role": "assistant", "content": text}, "done": False}
+
+
+DONE = {"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop",
+        "prompt_eval_count": 1200, "eval_count": 40}
+
+
+@pytest.fixture
+def ollama():
+    o = StreamingOllama()
+    yield o
+    o.server.shutdown()
+
+
+def test_ollama_streams_a_slow_answer_without_timing_out(ollama, ai, tmp_path):
+    """A slow computer: the whole answer takes longer than the silence limit, but pieces keep coming."""
+    ai.ollama_url = ollama.url
+    ai.ollama_timeout = 0.6
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    p._device_checked = True
+    ollama.replies.append([(0.3, piece('{"x"')), (0.3, piece(": ")), (0.3, piece("1}")), (0.3, DONE)])
+    data, meta = p.generate_json(task="t", system="s", prompt="P", images=[IMG])
+    assert data == {"x": 1} and meta["usage"] == {"prompt": 1200, "output": 40}
+    body = ollama.requests[0]
+    assert body["stream"] is True and body["think"] is False
+    assert body["messages"][1]["images"] and body["messages"][1]["content"].endswith("P")
+
+
+def test_ollama_silence_is_retried_once_then_reported(ollama, ai, tmp_path):
+    ai.ollama_url = ollama.url
+    ai.ollama_timeout = 0.5
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    p._device_checked = True
+    ollama.replies.append([(1.5, piece("{}")), (0, DONE)])
+    ollama.replies.append([(1.5, piece("{}")), (0, DONE)])
+    with pytest.raises(ProviderError, match=r"giving up after 2 attempts: timeout: the local AI model sent nothing"):
+        p.generate_json(task="t", system="s", prompt="P2")
+    assert len(ollama.requests) == 2  # not the usual max_retries + 1
+
+
+def test_ollama_errors_while_streaming_and_missing_model(ollama, ai, tmp_path):
+    ai.ollama_url = ollama.url
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    p._device_checked = True
+    ollama.replies.append([(0, piece("{")), (0, {"error": "out of memory"})])
+    ollama.replies.append([(0, piece('{"ok": true}')), (0, DONE)])
+    data, _ = p.generate_json(task="t", system="s", prompt="P3")
+    assert data == {"ok": True} and len(ollama.requests) == 2
+    ollama.replies.append((400, {"error": "\"qwen3-vl:8b\" does not support thinking"}))
+    ollama.replies.append([(0, piece('{"y": 2}')), (0, DONE)])
+    data, _ = p.generate_json(task="t", system="s", prompt="P4")
+    assert data == {"y": 2} and "think" not in ollama.requests[-1]
+    ollama.replies.append((404, {"error": "model 'nope' not found"}))
+    with pytest.raises(ProviderError, match="ollama pull"):
+        OllamaProvider(ai, "nope", tmp_path).generate_json(task="t", system="s", prompt="P5")
+
+
+def test_ollama_warns_once_when_running_on_the_processor(ollama, ai, tmp_path, caplog):
+    ai.ollama_url = ollama.url
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    ollama.ps = {"models": [{"name": "qwen3-vl:8b", "model": "qwen3-vl:8b", "size": 9_000_000_000, "size_vram": 0}]}
+    with caplog.at_level("WARNING", logger="reeldistill"):
+        p._warn_if_on_processor()
+    assert "on the processor only" in caplog.text
+    caplog.clear()
+    ollama.ps = {"models": [{"name": "qwen3-vl:8b", "size": 9_000_000_000, "size_vram": 9_000_000_000}]}
+    with caplog.at_level("WARNING", logger="reeldistill"):
+        p._warn_if_on_processor()
+    assert "processor" not in caplog.text
