@@ -1,18 +1,16 @@
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 from reeldistill.media import evenly, select_distinct
 from reeldistill.ocr import dedupe_lines, is_strict_prefix_state
-
-FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+from reeldistill.samples import _MONO, _font
 
 
 def frame(path, lines, bg=(20, 20, 20)):
     im = Image.new("RGB", (540, 960), bg)
     d = ImageDraw.Draw(im)
-    try:
-        font = ImageFont.truetype(FONT, 26)
-    except OSError:
-        font = ImageFont.load_default()
+    # A real monospace font at reel size on every system (DejaVu on Linux, Consolas on Windows, Menlo on macOS):
+    # Pillow's tiny built-in font changes too few pixels between "slide one" and "slide two" to tell them apart.
+    font = _font(_MONO, 26)
     for n, line in enumerate(lines):
         d.text((40, 300 + n * 44), line, font=font, fill=(235, 235, 235))
     im.save(path)
