@@ -5,11 +5,13 @@
 
 "use strict";
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, screen, shell } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, screen, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Backend } = require("./lib/backend");
 const instagram = require("./lib/instagram");
+const { Updater, newer } = require("./lib/updater");
+const pkg = require("./package.json");
 
 const APP_NAME = "ReelDistill";
 const smokeArg = process.argv.find((a) => a.startsWith("--smoke-test="));
@@ -147,7 +149,7 @@ function createWindow() {
     event.preventDefault();
     if (confirming) return;
     confirming = true;
-    confirmClose()
+    confirmStop("quit")
       .catch(() => true)
       .then((ok) => {
         confirming = false;
@@ -193,7 +195,8 @@ function createWindow() {
   });
 }
 
-async function confirmClose() {
+/** Ask before quitting (or updating, which quits) stops a run. */
+async function confirmStop(kind) {
   let jobs = [];
   try {
     jobs = await backend.request("GET", "/api/jobs", undefined, { timeoutMs: 3000 });
@@ -204,15 +207,18 @@ async function confirmClose() {
   if (!running.length || !mainWindow) return true;
   const job = running[0];
   const what = job.meta && job.meta.collection ? `${job.title} (${job.meta.collection})` : job.title;
+  const update = kind === "update";
   const { response } = await dialog.showMessageBox(mainWindow, {
     type: "question",
-    buttons: ["Keep it running", "Stop and quit"],
+    buttons: update ? ["Update later", "Stop and update"] : ["Keep it running", "Stop and quit"],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
     title: APP_NAME,
     message: "Something is still running",
-    detail: `${what} hasn't finished. Quitting stops it. Everything finished so far is kept, and the next run continues from there.`,
+    detail: update
+      ? `${what} hasn't finished. Updating closes ReelDistill for about a minute, which stops it. Everything finished so far is kept, and the next run continues from there.`
+      : `${what} hasn't finished. Quitting stops it. Everything finished so far is kept, and the next run continues from there.`,
   });
   return response === 1;
 }
@@ -229,11 +235,89 @@ async function showShell(state) {
   if (!mainWindow) return;
   if (!mainWindow.webContents.getURL().startsWith("file://")) await mainWindow.loadFile(path.join(__dirname, "shell.html"));
   shellState(state);
+  sendUpdateState();
 }
 
 function loadInterface() {
   if (!mainWindow || !backend.url) return;
   return mainWindow.loadURL(`${backend.url}#token=${encodeURIComponent(backend.token)}`);
+}
+
+// ---------------------------------------------------------------------------
+// updates
+// ---------------------------------------------------------------------------
+
+// New versions come from the GitHub releases of the repository named in package.json (updateRepo). The installed
+// Windows app downloads them in the background and installs them when asked: Setup replaces only the program
+// folder, so settings, keys, the Instagram login and the collections stay. REELDISTILL_UPDATE_API (a stand-in for
+// GitHub's API, used by the build's update test) turns checking on in any copy.
+const UPDATE_API = process.env.REELDISTILL_UPDATE_API || "";
+let updater = null;
+let updatedFrom = "";
+
+/** Remember which version ran, and return the older version this one replaced (after an update), if any. */
+function noteVersion() {
+  const file = path.join(app.getPath("userData"), "version.json");
+  let previous = "";
+  try {
+    previous = String(JSON.parse(fs.readFileSync(file, "utf8")).version || "");
+  } catch {
+    /* first start */
+  }
+  if (previous !== app.getVersion()) {
+    try {
+      fs.writeFileSync(file, JSON.stringify({ version: app.getVersion() }));
+    } catch {
+      /* ignore */
+    }
+  }
+  return previous && newer(app.getVersion(), previous) ? previous : "";
+}
+
+/** Only a copy that Setup installed can update itself (a portable copy points to the download page instead). */
+function installedCopy() {
+  return process.platform === "win32" && app.isPackaged && fs.existsSync(path.join(path.dirname(process.execPath), "Uninstall ReelDistill.exe"));
+}
+
+function startUpdater() {
+  updatedFrom = noteVersion();
+  if (updatedFrom) log(`Updated from ${updatedFrom} to ${app.getVersion()}`);
+  if (!pkg.updateRepo || (!UPDATE_API && (SMOKE_DIR || !app.isPackaged))) return;
+  updater = new Updater({
+    repo: pkg.updateRepo,
+    version: app.getVersion(),
+    dir: path.join(app.getPath("temp"), `${APP_NAME}-update`),
+    fetch: (url, init) => net.fetch(url, init),
+    api: UPDATE_API || undefined,
+    canInstall: installedCopy(),
+    log,
+    onState: sendUpdateState,
+  });
+  updater.start({ firstDelayMs: UPDATE_API ? 3000 : 15000 });
+}
+
+function updateState() {
+  return { ...(updater ? updater.state : { status: "off", current: app.getVersion() }), updatedFrom };
+}
+
+function sendUpdateState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wc = mainWindow.webContents;
+  wc.send(wc.getURL().startsWith("file://") ? "shell:update" : "rd:update", updateState());
+}
+
+async function installUpdate() {
+  if (!updater) return { ok: false, error: "This copy of ReelDistill doesn't update itself." };
+  if (!(await confirmStop("update"))) return { ok: false, cancelled: true };
+  try {
+    await updater.install();
+  } catch (err) {
+    log(`Couldn't start the update: ${err.stack}`);
+    return { ok: false, error: err.message };
+  }
+  // Setup waits for this process to end, replaces the program files and opens the app again.
+  setTimeout(() => app.quit(), 300);
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -285,6 +369,9 @@ ipcMain.on("shell:action", async (event, action) => {
     clipboard.writeText(`ReelDistill ${app.getVersion()} on ${process.platform} ${process.arch}\n\n${backend.details()}`);
   } else if (action === "quit") {
     app.quit();
+  } else if (action === "update") {
+    const r = await installUpdate();
+    if (!r.ok && r.error) shellState({ error: `The update didn't start: ${r.error}`, details: backend.details() });
   }
 });
 
@@ -343,6 +430,12 @@ handle("pickFile", async (opts = {}) => {
   return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
 });
 handle("readClipboard", async () => clipboard.readText());
+handle("updateState", async () => updateState());
+handle("updateCheck", async () => {
+  if (updater) await updater.check();
+  return updateState();
+});
+handle("updateInstall", async () => installUpdate());
 
 // ---------------------------------------------------------------------------
 // app life cycle
@@ -356,10 +449,14 @@ app.whenReady().then(async () => {
   );
   log(`${APP_NAME} ${app.getVersion()} starting (Electron ${process.versions.electron}, ${process.platform} ${process.arch}, packaged: ${app.isPackaged})`);
   createWindow();
+  startUpdater();
   const ok = await boot();
   if (SMOKE_DIR) {
     let passed = false;
-    if (ok) passed = await require("./lib/smoke").run({ win: mainWindow, backend, dir: SMOKE_DIR, log });
+    const smoke = require("./lib/smoke");
+    const updatePhase = process.env.REELDISTILL_SMOKE_UPDATE || "";
+    if (ok && updatePhase) passed = await smoke.runUpdate({ win: mainWindow, backend, dir: SMOKE_DIR, log, phase: updatePhase, instagram, version: app.getVersion() });
+    else if (ok) passed = await smoke.run({ win: mainWindow, backend, dir: SMOKE_DIR, log });
     log(`Smoke test ${passed ? "passed" : "FAILED"}`);
     quitting = true;
     await backend.stop().catch(() => undefined);

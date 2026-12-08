@@ -25,6 +25,14 @@ contextBridge.exposeInMainWorld("desktop", {
     return () => ipcRenderer.removeListener("rd:focus", handler);
   },
   relaunch: () => ipcRenderer.send("rd:relaunch"),
+  updateState: () => invoke("updateState"),
+  updateCheck: () => invoke("updateCheck"),
+  updateInstall: () => invoke("updateInstall"),
+  onUpdate: (cb) => {
+    const handler = (_e, state) => cb(state);
+    ipcRenderer.on("rd:update", handler);
+    return () => ipcRenderer.removeListener("rd:update", handler);
+  },
 });
 
 contextBridge.exposeInMainWorld("rdShell", {
@@ -33,4 +41,6 @@ contextBridge.exposeInMainWorld("rdShell", {
   openLogs: () => ipcRenderer.send("shell:action", "logs"),
   copy: () => ipcRenderer.send("shell:action", "copy"),
   quit: () => ipcRenderer.send("shell:action", "quit"),
+  onUpdate: (cb) => ipcRenderer.on("shell:update", (_e, state) => cb(state)),
+  update: () => ipcRenderer.send("shell:action", "update"),
 });

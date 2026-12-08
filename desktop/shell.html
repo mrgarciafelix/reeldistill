@@ -23,7 +23,10 @@
       .row { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
       button { font: inherit; border-radius: 8px; padding: 8px 16px; cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
       button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+      button:disabled { opacity: 0.6; cursor: default; }
       details summary { cursor: pointer; color: var(--muted); margin-top: 14px; }
+      .update { display: none; margin-top: 16px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); align-items: center; gap: 12px; }
+      .update span { flex: 1; color: var(--text); line-height: 1.45; }
     </style>
   </head>
   <body>
@@ -37,6 +40,10 @@
       <div class="card error" id="error">
         <h1>ReelDistill couldn't start</h1>
         <p id="message"></p>
+        <div class="update" id="update">
+          <span id="update-text"></span>
+          <button class="primary" id="update-button" onclick="this.disabled = true; rdShell.update()">Update now</button>
+        </div>
         <div class="row">
           <button class="primary" onclick="rdShell.retry()">Try again</button>
           <button onclick="rdShell.openLogs()">Open the logs folder</button>
@@ -54,11 +61,25 @@
           $("error").style.display = "block";
           $("message").textContent = s.error;
           $("details").textContent = s.details || "";
+          $("update-button").disabled = false;
         } else {
           $("error").style.display = "none";
           $("starting").style.display = "block";
           $("status").textContent = s.status || "Starting…";
         }
+      });
+      // A newer version may fix what went wrong: offer it here, since the app's own screens can't open.
+      rdShell.onUpdate((u) => {
+        const ready = u && u.status === "ready" && u.canInstall;
+        $("update").style.display = ready || (u && u.status === "installing") ? "flex" : "none";
+        if (!ready) {
+          if (u && u.status === "installing") $("update-text").textContent = `Installing ReelDistill ${u.version}. It opens again by itself in about a minute.`;
+          $("update-button").style.display = "none";
+          return;
+        }
+        $("update-text").textContent = `ReelDistill ${u.version} is ready to install. Updating may fix this, and keeps your logins and settings.`;
+        $("update-button").style.display = "";
+        $("update-button").disabled = false;
       });
     </script>
   </body>

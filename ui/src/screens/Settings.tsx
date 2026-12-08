@@ -1,13 +1,14 @@
-import { Bot, FolderInput, FolderOpen, Info, Instagram, KeyRound, Library, LogIn, LogOut, Mic, RefreshCw, RotateCcw, Wand2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowUpCircle, Bot, FolderInput, FolderOpen, Info, Instagram, KeyRound, Library, LogIn, LogOut, Mic, RefreshCw, RotateCcw, Wand2 } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api, type AIStatus, type Job } from "../api";
 import SpeechPicker from "../components/SpeechPicker";
 import { Badge, Button, Callout, Field, Progress, StatusIcon, Tabs } from "../components/ui";
-import { desktop, isDesktop } from "../desktop";
+import { desktop, isDesktop, openExternal } from "../desktop";
 import InstagramModal, { connectInstagram, InstagramStatusLine } from "../modals/Instagram";
 import { LANGUAGES } from "../modals/NewCollection";
 import { bumpVersion, isActive, refreshSetup, toast, useJob, useStore } from "../store";
-import { go } from "../util";
+import { checkForUpdates, installUpdate, useUpdate } from "../update";
+import { ago, go } from "../util";
 import { AIChooser, TOOL_LABELS } from "./Setup";
 
 type Section = "ai" | "speech" | "instagram" | "library" | "about";
@@ -431,6 +432,94 @@ function LibrarySection() {
 // about
 // ---------------------------------------------------------------------------
 
+function UpdatesCard() {
+  const u = useUpdate();
+  const [installing, setInstalling] = useState(false);
+  if (!u || u.status === "off") return null;
+  const busy = u.status === "checking" || u.status === "downloading";
+  let line: ReactNode;
+  switch (u.status) {
+    case "checking":
+      line = "Looking for a new version…";
+      break;
+    case "downloading":
+      line = `Downloading ReelDistill ${u.version} in the background… ${u.percent ?? 0}%`;
+      break;
+    case "ready":
+      line = u.canInstall
+        ? `ReelDistill ${u.version} is downloaded and ready to install.`
+        : `ReelDistill ${u.version} is out. This copy can't update itself: get it from the release page.`;
+      break;
+    case "installing":
+      line = `Closing ReelDistill to install ${u.version}…`;
+      break;
+    case "latest":
+      line = `You have the latest version.${u.checkedAt ? ` Checked ${ago(new Date(u.checkedAt).toISOString())}.` : ""}`;
+      break;
+    case "error":
+      line = `Couldn't check for a new version: ${u.error}`;
+      break;
+    default:
+      line = "ReelDistill looks for new versions when it starts and every few hours.";
+  }
+  return (
+    <div className="card">
+      <div className="row between wrap">
+        <div className="grow">
+          <h3 className="row" style={{ gap: 8 }}>
+            <ArrowUpCircle size={17} /> Updates
+          </h3>
+          <div className="small muted mt" style={{ marginTop: 4 }}>
+            {line}
+          </div>
+        </div>
+        <div className="row">
+          {u.status === "ready" && u.canInstall ? (
+            <Button
+              kind="primary"
+              className="update-install"
+              busy={installing}
+              onClick={async () => {
+                setInstalling(true);
+                await installUpdate();
+                setInstalling(false);
+              }}
+            >
+              Restart and update
+            </Button>
+          ) : u.status === "ready" && u.page ? (
+            <Button kind="primary" onClick={() => openExternal(u.page!)}>
+              Open the download page
+            </Button>
+          ) : (
+            <Button icon={<RefreshCw size={15} />} busy={busy} disabled={u.status === "installing"} onClick={() => checkForUpdates()}>
+              Check for updates
+            </Button>
+          )}
+        </div>
+      </div>
+      {u.status === "downloading" && (
+        <div className="mt">
+          <Progress value={u.percent ?? 0} />
+        </div>
+      )}
+      {u.notes && (u.status === "ready" || u.status === "downloading") && (
+        <div className="mt">
+          <div className="small" style={{ fontWeight: 600 }}>
+            What's new in {u.version}
+          </div>
+          <div className="small muted" style={{ whiteSpace: "pre-wrap", marginTop: 4, lineHeight: 1.5 }}>
+            {u.notes}
+          </div>
+        </div>
+      )}
+      <p className="small muted mt">
+        An update replaces only the program files. Your Instagram login, AI keys, settings, speech model and collections stay as they are.
+      </p>
+    </div>
+  );
+}
+
 function AboutSection() {
   const setup = useStore((s) => s.setup)!;
   const [busy, setBusy] = useState(false);
@@ -464,6 +553,8 @@ function AboutSection() {
           <dd style={{ wordBreak: "break-all" }}>{setup.data_dir}</dd>
         </dl>
       </div>
+
+      <UpdatesCard />
 
       <div className="card">
         <div className="row between">

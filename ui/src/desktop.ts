@@ -10,6 +10,21 @@ export interface PickResult {
   error?: string;
 }
 
+/** The app's update status (see desktop/lib/updater.js). */
+export interface UpdateState {
+  status: "off" | "idle" | "checking" | "latest" | "downloading" | "ready" | "installing" | "error";
+  current: string;
+  version?: string;
+  notes?: string;
+  page?: string;
+  percent?: number;
+  error?: string;
+  checkedAt?: number;
+  canInstall?: boolean;
+  /** Set on the first start after an update: the version it replaced. */
+  updatedFrom?: string;
+}
+
 export interface DesktopBridge {
   platform: string;
   version: string;
@@ -25,6 +40,10 @@ export interface DesktopBridge {
   readClipboard(): Promise<string>;
   onWindowFocus(cb: () => void): () => void;
   relaunch(): void;
+  updateState?(): Promise<UpdateState>;
+  updateCheck?(): Promise<UpdateState>;
+  updateInstall?(): Promise<{ ok: boolean; error?: string; cancelled?: boolean }>;
+  onUpdate?(cb: (state: UpdateState) => void): () => void;
 }
 
 declare global {

@@ -1,8 +1,9 @@
 name: Windows app
 
 # Builds the installer on a real Windows machine, installs it, runs the app end to end on the sample reels (offline
-# mock AI), uninstalls it and keeps the screenshots. When all of that passes on a push to main (or a v* tag), the
-# installer is published as the release for the app's version.
+# mock AI), updates it in place the way "Restart and update" does (checking that the logins and settings survive),
+# uninstalls it and keeps the screenshots. When all of that passes on a push to main (or a v* tag) and the app's
+# version has no release yet, the installer is published as that version's release; installed apps then offer it.
 
 on:
   push:
@@ -40,6 +41,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e "engine[all,dev]"
           python -m pytest -q engine/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Desktop tests (the updater)
+        working-directory: desktop
+        run: npm test
 
   build:
     runs-on: windows-latest
@@ -91,6 +98,71 @@ jobs:
           if (Test-Path "$out\smoke.json") { Get-Content "$out\smoke.json" }
           if ($p.ExitCode -ne 0) { throw "the end-to-end check failed (exit code $($p.ExitCode))" }
 
+      # What "Restart and update" does, on the installed app: a stand-in for GitHub's release API offers this build as
+      # a newer version. The app downloads and verifies it, shows the banner, and the button starts Setup in update
+      # mode; Setup waits for the app to close, replaces it and opens it again. A later start then checks that the
+      # Instagram login, the AI key and the settings left behind before the update are all still there.
+      - name: Update it in place (logins and settings must survive)
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\ReelDistill\ReelDistill.exe"
+          $setup = (Get-ChildItem dist/ReelDistill-Setup-*.exe | Select-Object -First 1).FullName
+          $out = "$env:GITHUB_WORKSPACE\smoke\update"
+          $log = "$env:APPDATA\ReelDistill\desktop\logs\desktop.log"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          function Stop-App {
+            Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$env:LOCALAPPDATA\Programs\ReelDistill\", [System.StringComparison]::OrdinalIgnoreCase) } |
+              ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          }
+          $server = Start-Process node -ArgumentList "packaging/update-test-server.cjs", "`"$setup`"", "8765", "99.0.0" -PassThru -NoNewWindow -RedirectStandardOutput "$out\update-server.log" -RedirectStandardError "$out\update-server.err"
+          try {
+            Start-Sleep -Seconds 3
+
+            # 1. Log in (stand-in Instagram cookies), save a key and settings, then press "Restart and update".
+            $env:REELDISTILL_UPDATE_API = "http://127.0.0.1:8765"
+            $env:REELDISTILL_SMOKE_UPDATE = "install"
+            $p = Start-Process $exe -ArgumentList "--smoke-test=$out" -PassThru
+            $null = $p.Handle
+            if (-not $p.WaitForExit(900000)) { Stop-Process -Id $p.Id -Force; throw "the app didn't close for the update within 15 minutes" }
+            if (Test-Path "$out\update-install.json") { Get-Content "$out\update-install.json" }
+            if ($p.ExitCode -ne 0) { throw "the update didn't start (exit code $($p.ExitCode))" }
+            $closed = Get-Date
+
+            # 2. Setup, started by the app, replaces it and opens it again.
+            $deadline = $closed.AddMinutes(10)
+            $main = $null
+            while ((Get-Date) -lt $deadline) {
+              Start-Sleep -Seconds 3
+              $installing = Get-Process -Name "ReelDistill-Setup-*" -ErrorAction SilentlyContinue
+              $main = Get-CimInstance Win32_Process -Filter "Name = 'ReelDistill.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' -and $_.CreationDate -gt $closed }
+              if (-not $installing -and $main) { break }
+            }
+            if (-not $main) { throw "Setup didn't finish and open the app again within 10 minutes" }
+            "Setup opened the app again $([int]((Get-Date) - $closed).TotalSeconds) s after it closed: $($main.ExecutablePath)"
+            Start-Sleep -Seconds 20
+            if (-not (Get-Process -Id $main.ProcessId -ErrorAction SilentlyContinue)) { throw "the app that Setup opened again stopped" }
+            $version = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ReelDistill").DisplayVersion
+            "Installed version: $version"
+            Stop-App
+            Start-Sleep -Seconds 5
+
+            # 3. A fresh start: is everything still there?
+            Remove-Item Env:REELDISTILL_UPDATE_API
+            $env:REELDISTILL_SMOKE_UPDATE = "verify"
+            $p = Start-Process $exe -ArgumentList "--smoke-test=$out" -PassThru
+            $null = $p.Handle
+            if (-not $p.WaitForExit(600000)) { Stop-Process -Id $p.Id -Force; throw "the check after the update didn't finish in 10 minutes" }
+            if (Test-Path "$out\update-verify.json") { Get-Content "$out\update-verify.json" }
+            if ($p.ExitCode -ne 0) { throw "the update lost something (exit code $($p.ExitCode))" }
+          } finally {
+            Stop-App
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+            Copy-Item $log $out -ErrorAction SilentlyContinue
+            Get-Content "$out\update-server.log" -ErrorAction SilentlyContinue | Select-Object -Last 15
+            Select-String -Path $log -Pattern 'starting|pdate|smoke' -ErrorAction SilentlyContinue | Select-Object -Last 40 | ForEach-Object { $_.Line }
+          }
+
       - name: Uninstall it
         shell: pwsh
         run: |
@@ -112,19 +184,26 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # Once the installed app has passed the end-to-end check, the installer and the portable zip are published as
-      # the release for the app's version (v<version> from desktop/package.json, or the pushed tag). A push to main
-      # refreshes that release's files. Release files don't count against the account's Actions storage (500 MB on
-      # GitHub Free); build artifacts do.
+      # Once the installed app has passed the checks, the installer and the portable zip are published as the release
+      # for the app's version (v<version> from desktop/package.json, or the pushed tag), unless that version is
+      # already published: installed apps only offer a version newer than their own, so every release needs a new
+      # version. Release files don't count against the account's Actions storage (500 MB on GitHub Free).
       - name: Read the version
         id: version
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $v = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
           "version=$v" >> $env:GITHUB_OUTPUT
+          $assets = gh api "repos/${{ github.repository }}/releases/tags/v$v" --jq '.assets[].name' 2>$null
+          $published = [bool]($assets | Where-Object { $_ -eq "ReelDistill-Setup-$v.exe" })
+          "published=$($published.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          if ($published) { "v$v is already published: bump the version to publish this build." } else { "v$v isn't published yet." }
+          $global:LASTEXITCODE = 0
 
       - name: Publish the release
-        if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
+        if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') && steps.version.outputs.published != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', steps.version.outputs.version) }}

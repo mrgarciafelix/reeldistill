@@ -451,7 +451,7 @@ def main() -> int:
     (app / "electron.exe").rename(app / "ReelDistill.exe")
     (app / "resources" / "default_app.asar").unlink(missing_ok=True)
     res = app / "resources"
-    shutil.copytree(ROOT / "desktop", res / "app", ignore=shutil.ignore_patterns("node_modules", "*.log", "out", "dist"))
+    shutil.copytree(ROOT / "desktop", res / "app", ignore=shutil.ignore_patterns("node_modules", "*.log", "out", "dist", "test"))
     shutil.copytree(ui, res / "ui")
     shutil.copytree(python, res / "runtime" / "python")
     shutil.copytree(ffmpeg, res / "runtime" / "ffmpeg")

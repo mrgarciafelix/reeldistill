@@ -1,8 +1,12 @@
 ; ReelDistill installer (NSIS). Built by packaging/build.py:
-;   makensis -DVERSION=0.2.0 -DAPPDIR=dist/ReelDistill -DOUTFILE=dist/ReelDistill-Setup-0.2.0.exe -DICON=packaging/icon.ico installer.nsi
+;   makensis -DVERSION=0.2.1 -DAPPDIR=dist/ReelDistill -DOUTFILE=dist/ReelDistill-Setup-0.2.1.exe -DICON=packaging/icon.ico installer.nsi
 ;
 ; Per-user install: no administrator rights, nothing outside the user's own folders. Settings, keys, the Instagram
 ; login and the speech model live outside the install folder, so updates keep them.
+;
+; Update mode (the app's "Restart and update"):  ReelDistill-Setup-<version>.exe /UPDATE /PID=<app process id>
+; skips the welcome and finish pages, waits for the app to close, installs with just a progress bar and opens the
+; app again. With /S as well it shows nothing at all.
 
 Unicode true
 ManifestDPIAware true
@@ -42,7 +46,11 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "LogicLib.nsh"
 !include "x64.nsh"
+
+Var Updating ; "1" in update mode (/UPDATE)
+Var AppPid   ; the app to wait for (/PID=)
 
 !ifdef ICON
   !define MUI_ICON "${ICON}"
@@ -56,8 +64,10 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Open ReelDistill now"
 
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInUpdateMode
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInUpdateMode
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -77,8 +87,54 @@ VIAddVersionKey "LegalCopyright" "MIT License"
   Sleep 800
 !macroend
 
+Function .onInit
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Updating "1"
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/PID=" $R1
+  ${IfNot} ${Errors}
+    StrCpy $AppPid $R1
+  ${EndIf}
+FunctionEnd
+
+Function SkipInUpdateMode
+  ${If} $Updating == "1"
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; In update mode the app quits by itself (it stops its engine first): give it up to 30 seconds before StopApp
+; closes whatever is left.
+Function WaitForApp
+  ${If} $AppPid != ""
+    System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i $AppPid) p .r0'
+    ${If} $0 != 0
+      System::Call 'kernel32::WaitForSingleObject(p r0, i 30000) i .r1'
+      System::Call 'kernel32::CloseHandle(p r0)'
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+  ${If} $Updating == "1"
+    SetOutPath "$INSTDIR"
+    Exec '"$INSTDIR\${EXE}"'
+  ${EndIf}
+FunctionEnd
+
 Section "Install"
   SetShellVarContext current
+  ${If} $Updating == "1"
+    SetDetailsPrint textonly
+    DetailPrint "Updating ReelDistill to ${VERSION}. It opens again by itself when this is done."
+    SetDetailsPrint none
+    Call WaitForApp
+    SetAutoClose true
+  ${EndIf}
   !insertmacro StopApp
   ; Replace the previous version's program files. User data lives elsewhere and is kept.
   RMDir /r "$INSTDIR\resources"

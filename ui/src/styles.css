@@ -290,6 +290,29 @@ pre {
   border-bottom: 1px solid var(--line);
 }
 
+.update-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--accent-soft);
+  color: var(--text);
+  padding: 8px 16px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+.update-bar > svg {
+  color: var(--accent);
+  flex: none;
+}
+.update-bar .grow {
+  flex: 1;
+  min-width: 260px;
+}
+
 /* ---------- buttons ---------- */
 
 .btn {

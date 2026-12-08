@@ -2,6 +2,7 @@ import { FolderHeart, Loader2, Settings as SettingsIcon, Sparkles } from "lucide
 import { useEffect } from "react";
 import { token } from "./api";
 import { Button, Progress, Toasts } from "./components/ui";
+import UpdateBanner from "./components/UpdateBanner";
 import CollectionPage from "./screens/Collection";
 import Home from "./screens/Home";
 import Settings from "./screens/Settings";
@@ -67,6 +68,7 @@ export default function App() {
       <Sidebar route={route} />
       <main className="main">
         <Connection />
+        <UpdateBanner />
         {route[0] === "c" && route[1] ? (
           <CollectionPage key={route[1]} cid={route[1]} tab={route[2] || "run"} />
         ) : route[0] === "settings" ? (

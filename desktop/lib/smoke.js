@@ -1,8 +1,11 @@
-// End-to-end check used by the build: start the real app, run the sample reels with the offline mock AI, and save
+// End-to-end checks used by the build: start the real app, run the sample reels with the offline mock AI, and save
 // screenshots plus a JSON report. Run with --smoke-test=<folder> (and REELDISTILL_DATA_DIR pointing at a scratch dir).
+//
+// With REELDISTILL_SMOKE_UPDATE=install|verify it checks an update instead (see runUpdate).
 
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -110,4 +113,96 @@ async function run({ win, backend, dir, log }) {
   return report.ok;
 }
 
-module.exports = { run };
+// The update check, in two starts of the installed app:
+//   install  leaves an Instagram login (stand-in cookies in the app's Instagram session), an AI key and settings
+//            behind, waits for the update banner (REELDISTILL_UPDATE_API serves a newer version) and presses
+//            "Restart and update". The app quits; Setup replaces it and opens it again.
+//   verify   (a later start) checks that the login, the key and the settings are all still there, then removes them.
+async function runUpdate({ win, backend, dir, log, phase, instagram, version }) {
+  const { session } = require("electron");
+  fs.mkdirSync(dir, { recursive: true });
+  const report = { phase, version, ok: false, steps: [] };
+  const save = () => fs.writeFileSync(path.join(dir, `update-${phase}.json`), JSON.stringify(report, null, 2));
+  const step = (name, data = {}) => {
+    report.steps.push({ name, at: new Date().toISOString(), ...data });
+    log(`[smoke:update] ${name} ${JSON.stringify(data)}`);
+  };
+  const expectedFile = path.join(dir, "update-expected.json");
+  const ig = session.fromPartition("persist:instagram");
+  try {
+    step("ui-loaded", { ok: await waitFor(win, "document.querySelector('.wizard, .app')", 60000) });
+    if (phase === "install") {
+      const expected = { sessionid: `update-test-${crypto.randomBytes(8).toString("hex")}`, ds_user_id: "1234567890", username: "update_check" };
+      const expirationDate = Math.floor(Date.now() / 1000) + 365 * 86400;
+      for (const [name, value] of [["sessionid", expected.sessionid], ["ds_user_id", expected.ds_user_id], ["csrftoken", "update-test-csrf"]]) {
+        await ig.cookies.set({ url: "https://www.instagram.com/", domain: ".instagram.com", path: "/", name, value, secure: true, httpOnly: name !== "csrftoken", expirationDate });
+      }
+      await ig.cookies.flushStore();
+      const status = await instagram.syncToEngine(backend, expected.username);
+      step("instagram-login", { connected: !!(status && status.connected), username: status && status.username });
+      await backend.request("POST", "/api/ai/key", { provider: "gemini", key: "AIza-update-test-not-a-real-key-000000000", force: true });
+      await backend.request("PUT", "/api/ai", { provider: "gemini" });
+      await backend.request("PUT", "/api/settings", { setup_done: true, default_language: "Spanish" });
+      fs.writeFileSync(expectedFile, JSON.stringify(expected));
+      step("left-behind", expected);
+      await win.webContents.executeJavaScript(`location.hash = "#/"; location.reload();`, true).catch(() => undefined);
+      await sleep(1000);
+      const banner = await waitFor(win, "document.querySelector('[data-update=\"ready\"] .update-install')", 10 * 60000);
+      step("banner", { shown: banner });
+      await sleep(800);
+      await shot(win, dir, "update-1-banner");
+      if (!banner) throw new Error("The update banner didn't appear.");
+      report.ok = true;
+      save();
+      // From here the app quits for the update: this only returns if it doesn't.
+      await win.webContents.executeJavaScript(`document.querySelector('[data-update="ready"] .update-install').click()`, true);
+      step("pressed-update");
+      await sleep(90000);
+      throw new Error("The app didn't close for the update.");
+    }
+
+    // verify
+    const expected = JSON.parse(fs.readFileSync(expectedFile, "utf8"));
+    const cookies = await ig.cookies.get({});
+    const cookie = (name) => cookies.find((c) => c.name === name && (c.domain || "").includes("instagram.com"));
+    report.instagram_cookies = {
+      sessionid: !!cookie("sessionid") && cookie("sessionid").value === expected.sessionid,
+      ds_user_id: !!cookie("ds_user_id") && cookie("ds_user_id").value === expected.ds_user_id,
+    };
+    const status = await backend.request("GET", "/api/instagram");
+    report.instagram_engine = { connected: status.connected, username: status.username };
+    const ai = await backend.request("GET", "/api/ai");
+    report.ai = { provider: ai.provider, key_saved: !!(ai.keys && ai.keys.gemini && ai.keys.gemini.configured) };
+    const settings = (await backend.request("GET", "/api/settings")).settings || {};
+    report.settings = { setup_done: settings.setup_done, default_language: settings.default_language };
+    step("checked", { cookies: report.instagram_cookies, engine: report.instagram_engine, ai: report.ai, settings: report.settings });
+    await win.webContents.executeJavaScript(`location.hash = "#/settings/instagram"; location.reload();`, true).catch(() => undefined);
+    await waitFor(win, "document.querySelector('.app .card')", 30000);
+    await sleep(1500);
+    await shot(win, dir, "update-2-still-logged-in");
+    report.ok =
+      report.instagram_cookies.sessionid &&
+      report.instagram_cookies.ds_user_id &&
+      status.connected === true &&
+      status.username === expected.username &&
+      report.ai.provider === "gemini" &&
+      report.ai.key_saved &&
+      settings.setup_done === true &&
+      settings.default_language === "Spanish";
+    step("done", { ok: report.ok });
+    // Leave nothing behind.
+    await backend.request("DELETE", "/api/ai/key/gemini").catch(() => undefined);
+    await backend.request("DELETE", "/api/instagram").catch(() => undefined);
+    await instagram.logout().catch(() => undefined);
+  } catch (err) {
+    report.ok = false;
+    report.error = String(err && err.stack);
+    step("error", { error: String(err && err.message) });
+    await shot(win, dir, `update-${phase}-error`);
+  }
+  report.engine_tail = backend.tail.slice(-40);
+  save();
+  return report.ok;
+}
+
+module.exports = { run, runUpdate };

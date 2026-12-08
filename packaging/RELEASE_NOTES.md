@@ -1,3 +1,10 @@
+### What's new in 0.2.1
+
+- **Updates install themselves.** The app finds new versions on its own, downloads them in the background and shows **Restart and update**. Updating keeps your Instagram login, AI keys, settings and collections. (Coming from 0.2.0, install this version once by hand; after that it's one click.)
+- **Speech recognition works again.** A library update had broken how it opened the audio, so every reel was read from its frames and captions only.
+- **Ollama on your own computer no longer times out.** The app waits as long as the model keeps writing, tries a reel again once, and says so when Ollama runs without a graphics card (that's slow: Gemini is faster and free).
+- **Clearer waiting messages.** A slow AI no longer shows up as "per-minute limit".
+
 ## ReelDistill for Windows
 
 Turn a saved Instagram collection into one handbook: every idea once, with its sources, a fact-check, and the places where creators disagree.

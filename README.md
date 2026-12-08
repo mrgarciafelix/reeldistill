@@ -23,6 +23,14 @@ setup included. There's no Python, ffmpeg or terminal to install.
 The portable `ReelDistill-<version>-win-x64.zip` is the same app without an installer: unzip it anywhere and run
 `ReelDistill.exe`.
 
+### Updates
+
+The installed app looks for a new version when it starts and every few hours, downloads it in the background and
+shows **Restart and update** at the top of the window (also in Settings → About). Updating takes about a minute: the
+app closes, the new version installs with a progress bar, and the app opens again. An update replaces only the
+program folder, so your Instagram login, AI keys, settings, speech model and collections stay as they are. A
+portable copy can't update itself; it links to the download page instead.
+
 ## First start
 
 A setup assistant walks you through four steps:
@@ -114,10 +122,18 @@ python packaging/build.py          # works on Windows and Linux (cross-build); n
 `makensis` is installed, NSIS. It installs the engine's dependencies as Windows packages and fails if any DLL the
 app needs is missing.
 
+```bash
+# desktop tests (the updater)
+(cd desktop && npm test)
+```
+
 The GitHub Actions workflow (`.github/workflows/windows.yml`) builds the installer on Windows, installs it,
-runs the installed app end to end on the sample reels, uninstalls it, and attaches screenshots. When that passes
-on a push to `main`, the installer is published as the release for the app's version (`v` plus the version in
-`desktop/package.json`); bump the version for a new release.
+runs the installed app end to end on the sample reels, then updates it in place the way **Restart and update**
+does (a local stand-in for GitHub offers the new build) and checks that an Instagram login, an AI key and the
+settings survive. Then it uninstalls it and attaches screenshots. When all of that passes on a push to `main` and
+the app's version (`v` plus the version in `desktop/package.json`) has no release yet, the installer is published
+as that release, and installed apps offer it within a few hours. To publish, bump the version in
+`desktop/package.json`, `ui/package.json`, `engine/pyproject.toml` and `engine/src/reeldistill/__init__.py`.
 
 ## License
 
