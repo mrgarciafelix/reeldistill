@@ -63,6 +63,10 @@ RULES: list[tuple[re.Pattern, str, str, str, str]] = [
      "Your computer's AI is running without a graphics card",
      "Each reel can take several minutes. The run keeps going by itself. For much faster runs, switch to Gemini "
      "(free) in Settings → AI.", "setup_ai", "warning"),
+    (re.compile(r"fits in the graphics card's memory", re.I),
+     "Your computer's AI only partly fits on the graphics card",
+     "The part that doesn't fit runs on the processor, so each reel takes minutes. The run keeps going by itself. "
+     "A smaller model fits better, and Gemini (free) is much faster: Settings → AI.", "setup_ai", "warning"),
     (re.compile(r"giving up after \d+ attempts: timeout", re.I),
      "The AI stopped answering on a reel",
      "That reel is skipped for now and tried again on the next run. A smaller model, fewer frames per video "

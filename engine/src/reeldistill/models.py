@@ -23,11 +23,14 @@ ALLOW = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json
 
 # The choices offered in the app. Sizes are approximate download sizes.
 SPEECH_MODELS = [
-    {"id": "base", "label": "Fast", "size_mb": 145, "note": "Quicker, a bit less accurate. Good for slow computers."},
-    {"id": "small", "label": "Standard", "size_mb": 485, "note": "Recommended: a good balance of speed and accuracy.",
-     "recommended": True},
-    {"id": "turbo", "label": "Most accurate", "size_mb": 1620, "note": "Slow without an NVIDIA graphics card."},
+    {"id": "base", "label": "Fast", "size_mb": 145, "note": "The quickest and the least accurate. For slow computers."},
+    {"id": "small", "label": "Standard", "size_mb": 485,
+     "note": "Faster than Most accurate, but it mishears more words, names and numbers."},
+    {"id": "turbo", "label": "Most accurate", "size_mb": 1620,
+     "note": "The best transcripts, in Spanish and English alike. Fastest on an NVIDIA graphics card; on the processor "
+             "it takes a few times longer than Standard.", "recommended": True},
 ]
+DEFAULT_SPEECH_MODEL = "turbo"
 
 REPOS = {
     "tiny": "Systran/faster-whisper-tiny",

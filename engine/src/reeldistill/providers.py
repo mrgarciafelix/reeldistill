@@ -38,9 +38,39 @@ class ImagePart:
     label: str = ""
 
     @classmethod
-    def from_file(cls, path: Path, label: str = "") -> "ImagePart":
+    def from_file(cls, path: Path, label: str = "", max_side: int = 0) -> "ImagePart":
+        """The image as it is, or shrunk so its longest side is at most max_side (a local model reads a 768 px frame
+        several times faster than a 1280 px one)."""
         mime = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
-        return cls(path.read_bytes(), mime, label)
+        data = path.read_bytes()
+        if max_side:
+            try:
+                import io
+
+                from PIL import Image
+
+                with Image.open(io.BytesIO(data)) as im:
+                    if max(im.size) > max_side:
+                        im.thumbnail((max_side, max_side), Image.LANCZOS)
+                        out = io.BytesIO()
+                        im.convert("RGB").save(out, "JPEG", quality=85)
+                        data, mime = out.getvalue(), "image/jpeg"
+            except Exception as exc:  # an unreadable image is sent as it is
+                log.debug("Couldn't shrink %s: %s", path.name, exc)
+        return cls(data, mime, label)
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """(width, height), or (0, 0) when the image can't be read."""
+        try:
+            import io
+
+            from PIL import Image
+
+            with Image.open(io.BytesIO(self.data)) as im:
+                return im.size
+        except Exception:
+            return (0, 0)
 
     @property
     def sha1(self) -> str:
@@ -148,6 +178,7 @@ class Provider:
     name = "base"
     interleave_images = True
     supports_video = False
+    local = False  # runs on this computer: gets fewer, smaller frames (see AICfg.local_max_frames)
 
     def __init__(self, cfg: AICfg, model: str, cache_dir: Path):
         self.cfg = cfg
@@ -172,7 +203,7 @@ class Provider:
             if isinstance(cached, dict) and "json" in cached:
                 self.cache_hits += 1
                 return cached["json"], cached.get("meta", {})
-        max_tokens = self.cfg.max_output_tokens
+        max_tokens = self.initial_max_tokens()
         while True:
             try:
                 text, meta = self._with_retries(system, prompt, images, video, tools, payload, task, max_tokens)
@@ -199,6 +230,10 @@ class Provider:
 
     def list_models(self) -> list[str]:
         return []
+
+    def initial_max_tokens(self) -> int:
+        """The first answer's length budget; it doubles when an answer is cut off."""
+        return int(self.cfg.max_output_tokens)
 
     # -- internals ------------------------------------------------------------
     def _cache_key(self, task, system, prompt, images, video, tools) -> str:
@@ -391,23 +426,70 @@ class GeminiProvider(Provider):
 # Ollama (local)
 # ---------------------------------------------------------------------------
 
+# Context sizes asked of Ollama: as small as each request allows, since the context's memory sits next to the model
+# on the graphics card. A 32k context for an 8B model takes about 5 GB, which pushes most of the model onto the
+# processor of a typical 8 GB card; 12k takes under 2 GB.
+CONTEXT_STEP = 4096
+MIN_CONTEXT = 8192
+
+
+def image_tokens(img: ImagePart) -> int:
+    """About how many tokens a vision model turns an image into: Qwen-style models use one per 28×28 pixels (a 432×768
+    frame is about 450), LLaVA 576 and Gemma 256 whatever the size. Errs on the large side."""
+    w, h = img.size
+    if not w or not h:
+        return 1280
+    return max(576, -(-w // 28) * -(-h // 28))
+
+
+def ollama_context(system: str, user_text: str, images: list[ImagePart], max_tokens: int, cap: int) -> int:
+    need = (len(system) + len(user_text)) // 3 + sum(image_tokens(i) for i in images) + int(max_tokens) + 512
+    size = -(-need // CONTEXT_STEP) * CONTEXT_STEP
+    return int(max(MIN_CONTEXT, min(int(cap), size)))
+
+
+# Sizes (billions of parameters) that Ollama's library has for common vision model families.
+MODEL_SIZES = {"qwen3-vl": [2, 4, 8, 30, 32], "qwen2.5vl": [3, 7, 32, 72], "gemma3": [1, 4, 12, 27],
+               "llava": [7, 13, 34], "llama3.2-vision": [11, 90], "granite3.2-vision": [2]}
+
+
+def smaller_model(model: str) -> str:
+    """A model from the same family about half the size or less, to suggest when one doesn't fit the graphics card
+    ("qwen3-vl:8b" → "qwen3-vl:4b"); "" when there's none that exists."""
+    m = re.match(r"^(.*?):(\d+(?:\.\d+)?)b\b(.*)$", model)
+    if not m or m.group(1) not in MODEL_SIZES:
+        return ""
+    size = float(m.group(2))
+    fits = [n for n in MODEL_SIZES[m.group(1)] if n <= size / 1.9]
+    return f"{m.group(1)}:{max(fits):g}b{m.group(3)}" if fits else ""
+
+
 class OllamaProvider(Provider):
     name = "ollama"
     interleave_images = False
+    local = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._device_checked = False
+        self._num_ctx = 0  # the largest context asked for so far
+
+    def initial_max_tokens(self) -> int:
+        # A reel's answer is 1,000 to 4,000 tokens; a larger budget only makes the context (and memory) larger.
+        return int(min(self.cfg.max_output_tokens, self.cfg.local_max_output_tokens))
 
     def _call(self, *, system, prompt, images, video, tools, payload, task, max_tokens) -> tuple[str, dict]:
         user: dict[str, Any] = {"role": "user", "content": self._label_list(images) + prompt}
         if images:
             user["images"] = [img.b64 for img in images]
+        # Ollama reloads the model whenever the context size changes, so it only ever grows during a run.
+        num_ctx = max(self._num_ctx, ollama_context(system, user["content"], images, max_tokens, self.cfg.ollama_num_ctx))
+        self._num_ctx = num_ctx
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, user],
             "stream": True,
-            "options": {"num_ctx": int(self.cfg.ollama_num_ctx), "num_predict": int(max_tokens)},
+            "options": {"num_ctx": num_ctx, "num_predict": int(max_tokens)},
         }
         if "format" not in self.dropped_params:
             body["format"] = "json"
@@ -479,23 +561,42 @@ class OllamaProvider(Provider):
         return "".join(parts), final
 
     def _warn_if_on_processor(self) -> None:
-        """Without a graphics card, Ollama is several times slower: say so once, with what to do about it."""
-        try:
-            resp = requests.get(self.cfg.ollama_url.rstrip("/") + "/api/ps", timeout=10)
-            models = resp.json().get("models", [])
-        except Exception:
+        """A model that doesn't fit the graphics card runs (partly) on the processor, several times slower: say so
+        once, with what to do about it."""
+        placement = ollama_placement(self.cfg.ollama_url, self.model)
+        if placement is None:
             return
-        names = {self.model, self.model + ":latest"}
-        for m in models:
-            if m.get("name") in names or m.get("model") in names:
-                if not m.get("size_vram"):
-                    log.warning("Ollama is running %s on the processor only (no graphics card memory), so each reel "
-                                "can take several minutes. Gemini (free) is much faster: Settings → AI.", self.model)
-                return
+        share = placement["gpu_share"]
+        if share <= 0:
+            log.warning("Ollama is running %s on the processor only (no graphics card memory), so each reel "
+                        "can take several minutes. Gemini (free) is much faster: Settings → AI.", self.model)
+        elif share < 0.9:
+            lighter = smaller_model(self.model)
+            log.warning("Only %d%% of %s fits in the graphics card's memory; the rest runs on the processor, so each "
+                        "reel takes minutes. %s Gemini (free) is much faster: Settings → AI.", round(share * 100),
+                        self.model, f"The smaller {lighter} would fit better." if lighter else "A smaller model fits better.")
 
     def list_models(self) -> list[str]:
         data = self._get(self.cfg.ollama_url.rstrip("/") + "/api/tags")
         return [m.get("name", "") for m in data.get("models", [])]
+
+
+def ollama_placement(url: str, model: str) -> dict | None:
+    """Where Ollama has a loaded model: its size, how much of it is in graphics card memory, and the context it was
+    loaded with. None when it isn't loaded (or Ollama doesn't answer)."""
+    try:
+        resp = requests.get(url.rstrip("/") + "/api/ps", timeout=10)
+        models = resp.json().get("models", [])
+    except Exception:
+        return None
+    names = {model, model + ":latest"}
+    for m in models:
+        if m.get("name") in names or m.get("model") in names:
+            size = int(m.get("size") or 0)
+            vram = int(m.get("size_vram") or 0)
+            return {"size": size, "size_vram": vram, "gpu_share": (vram / size) if size else 0.0,
+                    "context": int(m.get("context_length") or 0)}
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -504,6 +605,10 @@ class OllamaProvider(Provider):
 
 class OpenAIProvider(Provider):
     name = "openai"
+
+    @property
+    def local(self) -> bool:  # LM Studio, vLLM… on this computer
+        return bool(re.search(r"localhost|127\.0\.0\.1|0\.0\.0\.0", self.cfg.openai_base_url))
 
     @property
     def headers(self) -> dict:

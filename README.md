@@ -38,8 +38,8 @@ A setup assistant walks you through four steps:
 1. **Built-in tools.** A check that everything that comes with the app works.
 2. **Connect an AI.** Gemini is free: the app opens Google AI Studio, you create a key, and the app pastes it from
    your clipboard and tests it. Ollama (on your computer) and paid providers work too.
-3. **Speech recognition.** A one-time download (about 500 MB, or 145 MB for the fast model). If it's interrupted,
-   it continues where it stopped.
+3. **Speech recognition.** A one-time download (about 1.6 GB for the recommended Most accurate model, 485 MB for
+   Standard). If it's interrupted, it continues where it stopped.
 4. **Log in to Instagram.** Instagram's own login page opens in a window of its own. The app never sees your
    password, and only keeps the session on your computer. Use the account that owns the collection.
 

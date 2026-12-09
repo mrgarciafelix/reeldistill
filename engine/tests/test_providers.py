@@ -8,7 +8,7 @@ import pytest
 
 from reeldistill.config import AICfg
 from reeldistill.providers import (AnthropicProvider, GeminiProvider, ImagePart, OllamaProvider, OpenAIProvider,
-                                   ProviderError, QuotaExhausted)
+                                   ProviderError, QuotaExhausted, ollama_placement, smaller_model)
 
 
 class Fake:
@@ -150,7 +150,8 @@ def test_ollama_shape_and_think_fallback(fake, ai, tmp_path):
     assert first["think"] is False and "think" not in second and second["format"] == "json"
     user = second["messages"][1]
     assert user["images"] and "Frame 1 @ 2.0s" in user["content"] and user["content"].endswith("PROMPT")
-    assert second["options"]["num_ctx"] == ai.ollama_num_ctx
+    # A small request asks for a small context (memory on the graphics card) and a reel-sized answer budget.
+    assert second["options"] == {"num_ctx": 8192, "num_predict": 4096}
     fake.push(404, {"error": "model 'nope' not found"})
     with pytest.raises(ProviderError, match="ollama pull"):
         OllamaProvider(ai, "nope", tmp_path).generate_json(task="t", system="s", prompt="other")
@@ -298,6 +299,57 @@ def test_ollama_errors_while_streaming_and_missing_model(ollama, ai, tmp_path):
     ollama.replies.append((404, {"error": "model 'nope' not found"}))
     with pytest.raises(ProviderError, match="ollama pull"):
         OllamaProvider(ai, "nope", tmp_path).generate_json(task="t", system="s", prompt="P5")
+
+
+def test_ollama_asks_for_the_context_each_request_needs(ollama, ai, tmp_path):
+    ai.ollama_url = ollama.url
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    # A reel with lots of text and 6 frames: more context, in steps of 4096, never more than ollama_num_ctx.
+    ollama.replies.append([(0, piece('{"a": 1}')), (0, DONE)])
+    p.generate_json(task="understand", system="s" * 300, prompt="word " * 6000, images=[IMG] * 6)
+    ctx = ollama.requests[-1]["options"]["num_ctx"]
+    assert ctx % 4096 == 0 and 16384 <= ctx <= 24576
+    # A smaller request keeps the context (Ollama would reload the model for a different size)...
+    ollama.replies.append([(0, piece('{"s": 1}')), (0, DONE)])
+    p.generate_json(task="understand", system="s", prompt="short")
+    assert ollama.requests[-1]["options"]["num_ctx"] == ctx
+    # ...and a larger one grows it, up to ollama_num_ctx.
+    ollama.replies.append([(0, piece('{"b": 2}')), (0, DONE)])
+    p.generate_json(task="synthesize", system="s", prompt="word " * 60000)
+    assert ollama.requests[-1]["options"]["num_ctx"] == ai.ollama_num_ctx == 32768
+    # An answer cut off at its budget is asked again with twice the budget, and the context grows with it.
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    cut = dict(DONE, done_reason="length")
+    ollama.replies.append([(0, piece('{"c": ')), (0, cut)])
+    ollama.replies.append([(0, piece('{"c": 3}')), (0, DONE)])
+    data, _ = p.generate_json(task="understand", system="s", prompt="brief")
+    assert data == {"c": 3}
+    first, second = ollama.requests[-2]["options"], ollama.requests[-1]["options"]
+    assert (first["num_predict"], second["num_predict"]) == (4096, 8192)
+    assert second["num_ctx"] > first["num_ctx"]
+
+
+def test_smaller_model_suggestions():
+    assert smaller_model("qwen3-vl:8b") == "qwen3-vl:4b"
+    assert smaller_model("qwen3-vl:30b") == "qwen3-vl:8b"
+    assert smaller_model("gemma3:27b") == "gemma3:12b"
+    assert smaller_model("qwen3-vl:8b-instruct-q4_K_M") == "qwen3-vl:4b-instruct-q4_K_M"
+    assert smaller_model("qwen3-vl:2b") == ""
+    assert smaller_model("some-model:7b") == ""
+    assert smaller_model("llava") == ""
+
+
+def test_ollama_warns_when_the_model_only_partly_fits_the_graphics_card(ollama, ai, tmp_path, caplog):
+    ai.ollama_url = ollama.url
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    ollama.ps = {"models": [{"name": "qwen3-vl:8b", "size": 10_000_000_000, "size_vram": 4_500_000_000,
+                             "context_length": 32768}]}
+    assert ollama_placement(ollama.url, "qwen3-vl:8b") == {"size": 10_000_000_000, "size_vram": 4_500_000_000,
+                                                           "gpu_share": 0.45, "context": 32768}
+    assert ollama_placement(ollama.url, "other:1b") is None
+    with caplog.at_level("WARNING", logger="reeldistill"):
+        p._warn_if_on_processor()
+    assert "Only 45% of qwen3-vl:8b fits" in caplog.text and "qwen3-vl:4b" in caplog.text
 
 
 def test_ollama_warns_once_when_running_on_the_processor(ollama, ai, tmp_path, caplog):

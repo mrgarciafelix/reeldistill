@@ -53,7 +53,7 @@ def test_setup_status_and_ai_settings(client):
     st = client.get("/api/setup").json()
     assert st["ai"]["provider"] == "gemini" and st["ai"]["ready"] is False
     assert {t["id"] for t in st["tools"]} >= {"ffmpeg", "ffprobe", "gallery-dl", "faster-whisper", "ocr"}
-    assert st["speech"]["model"] == "small" and st["speech"]["downloaded"] is False
+    assert st["speech"]["model"] == "turbo" and st["speech"]["downloaded"] is False
     assert client.put("/api/ai", json={"provider": "mock"}).json()["ready"] is True
     assert client.put("/api/ai", json={"provider": "nope"}).status_code == 400
     bad = client.post("/api/ai/key", json={"provider": "gemini", "key": ""})

@@ -163,6 +163,15 @@ def normalize_card(raw: Any, item_id: str) -> dict:
     }
 
 
+def spread(n: int, k: int) -> list[int]:
+    """k indexes spread evenly over range(n), first and last included (all of them when k >= n)."""
+    if k <= 0 or n <= k:
+        return list(range(n))
+    if k == 1:
+        return [0]
+    return sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
+
+
 def frame_label(frame: dict, n_videos: int, index_in_media: int) -> str:
     if frame.get("t") is None:
         return f"Slide {frame.get('slide') or frame.get('media')}"
@@ -185,16 +194,21 @@ class Understander:
             transcript_lines.append(f"[{prefix}{s['start']:.1f}–{s['end']:.1f}s] {s['text']}")
         frames = (ex.get("visual") or {}).get("frames") or []
         n_videos = len({f["media"] for f in frames if f.get("t") is not None})
+        # A model on this computer reads a few frames, smaller: 16 full-size frames can take a vision model half an
+        # hour per reel without a big graphics card. The on-screen text of every frame still goes in as text.
+        local = bool(getattr(self.provider, "local", False))
+        keep = set(spread(len(frames), self.cfg.ai.local_max_frames)) if local else set(range(len(frames)))
+        side = self.cfg.ai.local_frame_side if local else 0
         counters: dict[int, int] = {}
         labels, images = [], []
-        for f in frames:
+        for i, f in enumerate(frames):
             counters[f["media"]] = counters.get(f["media"], 0) + 1
             label = frame_label(f, n_videos, counters[f["media"]])
             path = self.ws.abs(f["path"])
-            if not path.exists():
+            if i not in keep or not path.exists():
                 continue
             labels.append(label)
-            images.append(ImagePart.from_file(path, label))
+            images.append(ImagePart.from_file(path, label, max_side=side))
         ocr_entries = dedupe_lines([(f.get("t"), f.get("ocr", "")) for f in frames if f.get("ocr")])
         ocr_lines = []
         for t, text in ocr_entries:

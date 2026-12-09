@@ -67,9 +67,12 @@ class AICfg:
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     gemini_thinking_level: str = ""     # "" = model default, or low | medium | high
     ollama_url: str = "http://localhost:11434"
-    ollama_num_ctx: int = 32768
+    ollama_num_ctx: int = 32768         # the largest context asked of Ollama; each request asks for what it needs
     ollama_think: bool = False
     ollama_timeout: float = 1200.0      # seconds the local model may stay silent (reading frames on a CPU is slow)
+    local_max_frames: int = 6           # frames a model on this computer reads per reel (all frames' text still goes)
+    local_frame_side: int = 768         # px, longest side of those frames
+    local_max_output_tokens: int = 4096 # a local model's first answer budget (doubles when an answer is cut off)
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key_env: str = "OPENAI_API_KEY"
     anthropic_api_key_env: str = "ANTHROPIC_API_KEY"
@@ -200,6 +203,8 @@ video_mode = "frames"        # frames | native (Gemini: send the whole MP4 as we
 gemini_api_key_env = "GEMINI_API_KEY"
 gemini_thinking_level = ""   # "" | low | medium | high
 ollama_url = "http://localhost:11434"
+local_max_frames = 6         # frames per reel for a model on this computer (Ollama); every frame's text is still sent
+local_frame_side = 768       # px
 openai_base_url = "https://api.openai.com/v1"   # any OpenAI-compatible server (Groq, OpenRouter, LM Studio...)
 openai_api_key_env = "OPENAI_API_KEY"
 anthropic_api_key_env = "ANTHROPIC_API_KEY"

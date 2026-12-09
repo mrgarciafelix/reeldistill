@@ -47,7 +47,7 @@ class Service:
     def overrides(self) -> list[str]:
         s = self.app.settings()
         pairs = ai.config_overrides(s)
-        pairs += [f"extract.asr_model={s.get('speech', {}).get('model') or 'small'}",
+        pairs += [f"extract.asr_model={s.get('speech', {}).get('model') or models.DEFAULT_SPEECH_MODEL}",
                   f"extract.asr_models_dir={self.app.models_dir}"]
         ig = s.get("instagram", {})
         mode = ig.get("mode") or "app"
@@ -92,7 +92,7 @@ class Service:
                 "vision": ai.is_vision_model(provider, model)}
 
     def speech_status(self) -> dict:
-        current = self.app.settings().get("speech", {}).get("model") or "small"
+        current = self.app.settings().get("speech", {}).get("model") or models.DEFAULT_SPEECH_MODEL
         catalog = []
         for m in models.SPEECH_MODELS:
             catalog.append(dict(m, **models.status(self.app.models_dir, m["id"])))

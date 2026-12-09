@@ -1,9 +1,8 @@
-### What's new in 0.2.1
+### What's new in 0.2.2
 
-- **Updates install themselves.** The app finds new versions on its own, downloads them in the background and shows **Restart and update**. Updating keeps your Instagram login, AI keys, settings and collections. (Coming from 0.2.0, install this version once by hand; after that it's one click.)
-- **Speech recognition works again.** A library update had broken how it opened the audio, so every reel was read from its frames and captions only.
-- **Ollama on your own computer no longer times out.** The app waits as long as the model keeps writing, tries a reel again once, and says so when Ollama runs without a graphics card (that's slow: Gemini is faster and free).
-- **Clearer waiting messages.** A slow AI no longer shows up as "per-minute limit".
+- **Much less work per reel for an AI on your own computer (Ollama).** Each reel now gets 6 frames at 768 px instead of 16 full-size ones (the on-screen text of every frame is still included), and the app asks Ollama for only the memory that reel needs instead of a fixed 32k context. That memory sits next to the model on the graphics card, so the model fits on the card instead of spilling onto the processor, which is what made reels take 20+ minutes. If a model still only partly fits, the run says so and names a smaller one.
+- **Most accurate speech recognition is now the recommended choice.** Pick it in **Settings → Speech** (a 1.6 GB download). New setups use it from the start. Reels are transcribed again with it on the next run.
+- **Speech no longer tries the graphics card when NVIDIA's CUDA libraries aren't installed.** It goes straight to the processor instead of failing first.
 
 ## ReelDistill for Windows
 
@@ -19,7 +18,7 @@ A setup assistant walks you through it:
 
 1. **Built-in tools**: a check that everything came with the app.
 2. **Connect an AI**: Google Gemini is free. The app opens AI Studio, you create a key, and it's pasted and tested for you. Ollama (runs on your computer) and paid providers work too.
-3. **Speech recognition**: a one-time download (about 500 MB) so the app can read what's said in reels.
+3. **Speech recognition**: a one-time download (about 1.6 GB) so the app can read what's said in reels.
 4. **Log in to Instagram**: on Instagram's own page, in a window of its own. The app never sees your password.
 
 Then pick a collection by opening it on Instagram, or try the seven sample reels first.

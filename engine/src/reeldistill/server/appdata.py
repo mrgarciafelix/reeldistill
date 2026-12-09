@@ -27,7 +27,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "ollama_url": "http://localhost:11434",
         "openai_base_url": "https://api.openai.com/v1",
     },
-    "speech": {"model": "small"},
+    "speech": {"model": "turbo"},          # models.DEFAULT_SPEECH_MODEL; a saved choice is kept
     "instagram": {"mode": "app", "cookies_file": "", "browser": "firefox"},  # app | firefox | file
 }
 

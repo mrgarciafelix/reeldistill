@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import __version__
+from .. import __version__, models
 from ..ingest import IngestError, list_collections, parse_export
 from . import ai, collection_settings, ollama
 from .instagram import parse_collection_url
@@ -264,7 +264,7 @@ def create_app(service: Service, token: str, static_dir: Path | None = None, on_
 
     @app.post("/api/speech/download")
     def speech_download(body: NameBody):
-        return service.start_speech_download(body.model or "small").snapshot()
+        return service.start_speech_download(body.model or models.DEFAULT_SPEECH_MODEL).snapshot()
 
     @app.put("/api/speech")
     def speech_select(body: NameBody):
