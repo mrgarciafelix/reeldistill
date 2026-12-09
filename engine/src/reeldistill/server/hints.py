@@ -67,6 +67,17 @@ RULES: list[tuple[re.Pattern, str, str, str, str]] = [
      "Your computer's AI only partly fits on the graphics card",
      "The part that doesn't fit runs on the processor, so each reel takes minutes. The run keeps going by itself. "
      "A smaller model fits better, and Gemini (free) is much faster: Settings → AI.", "setup_ai", "warning"),
+    (re.compile(r"got stuck repeating itself twice|cut off at \d+ tokens, even after", re.I),
+     "The AI got stuck on a reel",
+     "It kept repeating itself (or wouldn't stop writing), so that reel is skipped for now and tried again on the "
+     "next run. If it keeps happening, a bigger model or Gemini (free) handles it better.", "retry_item", "warning"),
+    (re.compile(r"answer went wrong .*kept the complete part", re.I),
+     "The AI's answer went wrong part-way on a reel",
+     "The app stopped it and kept the claims written before that. Redo the reel later to ask again.", "retry_item",
+     "info"),
+    (re.compile(r"started repeating itself", re.I),
+     "The AI started repeating itself",
+     "Nothing to do: the app stopped it and is asking once more with settings that discourage it.", "none", "info"),
     (re.compile(r"giving up after \d+ attempts: timeout", re.I),
      "The AI stopped answering on a reel",
      "That reel is skipped for now and tried again on the next run. A smaller model, fewer frames per video "

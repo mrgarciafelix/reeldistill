@@ -82,6 +82,7 @@ def understand_items(ws: Workspace, cfg: Config, items: list[dict], force: bool 
                              detail="not extracted yet")
                 continue
             promo = " · promotional" if card["promo"]["is_promotional"] else ""
+            promo += " · partial (the AI's answer went wrong part-way)" if card.get("partial") else ""
             log.info("[%d/%d] %s: %d claims%s — %s", n, total, it["id"], len(card["claims"]), promo,
                      (card.get("summary") or "")[:90])
             control.emit("item_done", stage="understand", index=n, total=total, item=it["id"], status="ok",

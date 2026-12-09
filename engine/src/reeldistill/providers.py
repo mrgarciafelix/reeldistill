@@ -15,9 +15,10 @@ import random
 import re
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -111,7 +112,17 @@ class HTTPError(ProviderError):
 
 
 class Truncated(ProviderError):
-    pass
+    def __init__(self, task: str, text: str = ""):
+        super().__init__(task)
+        self.text = text  # what arrived before the cut, when the provider streams
+
+
+class Looping(ProviderError):
+    """The model got stuck repeating itself (or padding with blank space): stopped before it used up its budget."""
+
+    def __init__(self, task: str, text: str, reason: str):
+        super().__init__(f"{task}: the AI started repeating itself ({reason})")
+        self.text, self.reason = text, reason
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +162,90 @@ Return ONLY the corrected JSON, with the same content and structure. No comments
 <<<
 {text}
 >>>"""
+
+
+# A model stuck in a loop: a long run of blank space (JSON mode lets a model pad forever), the same piece of text over
+# and over, or the same claim again and again. Legitimate answers don't do this, so a run can stop it at once instead
+# of letting it write until its budget runs out (which takes an hour on a processor).
+LOOP_BLANK = 200        # characters of blank space at the end
+LOOP_SPAN = 600         # a repeated piece covers at least this many characters...
+LOOP_REPEATS = 4        # ...and comes at least this many times in a row
+LOOP_MAX_UNIT = 400
+LOOP_MAX_CLAIMS = 60
+_STATEMENT = re.compile(r'"statement"\s*:\s*"((?:[^"\\]|\\.){12,}?)"')
+
+
+def looping(text: str) -> str:
+    """Why the end of an answer looks like a model stuck in a loop, or "" when it doesn't."""
+    if not text:
+        return ""
+    tail = text[-8000:]
+    body = tail.rstrip()
+    blank = len(tail) - len(body)
+    if blank >= LOOP_BLANK:
+        return f"{blank} characters of blank space"
+    for size in range(1, LOOP_MAX_UNIT + 1):
+        reps = max(LOOP_REPEATS, -(-LOOP_SPAN // size))
+        if size * reps > len(body):
+            break
+        unit = body[-size:]
+        if body.endswith(unit * reps):
+            return f"the same {size}-character piece {reps}+ times in a row"
+    statements = [m.strip().lower() for m in _STATEMENT.findall(text)]
+    if statements:
+        top, n = Counter(statements).most_common(1)[0]
+        if n >= 3:
+            return f"the same claim {n} times"
+        if len(statements) > LOOP_MAX_CLAIMS:
+            return f"{len(statements)} claims for one reel"
+    return ""
+
+
+def salvage_json(text: str) -> Any | None:
+    """What can be kept of an answer that was cut off or started looping: the answer itself when it's complete,
+    else its longest complete start with the open brackets closed (the claims written before things went wrong).
+    None when there's nothing."""
+    if not text or not text.strip():
+        return None
+    try:
+        return parse_json_loose(text)
+    except ValueError:
+        pass
+    starts = [i for i in (text.find("{"), text.find("[")) if i >= 0]
+    if not starts:
+        return None
+    start = min(starts)
+    stack: list[str] = []
+    cuts: list[tuple[int, str]] = []
+    in_str = esc = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if not stack or stack[-1] != ch:
+                break
+            stack.pop()
+            cuts.append((i + 1, "".join(reversed(stack))))
+            if not stack:
+                break
+    for end, closers in reversed(cuts[-400:]):
+        candidate = text[start:end].rstrip().rstrip(",") + closers
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+    return None
 
 
 def _retry_after(resp: requests.Response, body_text: str) -> float | None:
@@ -195,7 +290,9 @@ class Provider:
     # -- public ---------------------------------------------------------------
     def generate_json(self, *, task: str, system: str, prompt: str, images: list[ImagePart] | tuple = (),
                       video: Path | None = None, tools: str | None = None, payload: Any = None,
-                      use_cache: bool = True) -> tuple[Any, dict]:
+                      use_cache: bool = True, partial_ok: Callable[[Any], bool] | None = None) -> tuple[Any, dict]:
+        """The model's answer as JSON. `partial_ok` says whether the complete start of a cut-off or looping answer is
+        worth keeping (a reel's first claims are; half a list of assignments isn't)."""
         key = self._cache_key(task, system, prompt, images, video, tools)
         path = self.cache_dir / key[:2] / f"{key}.json"
         if use_cache:
@@ -203,16 +300,41 @@ class Provider:
             if isinstance(cached, dict) and "json" in cached:
                 self.cache_hits += 1
                 return cached["json"], cached.get("meta", {})
-        max_tokens = self.initial_max_tokens()
-        while True:
-            try:
-                text, meta = self._with_retries(system, prompt, images, video, tools, payload, task, max_tokens)
-                break
-            except Truncated:
-                if max_tokens >= 65536:
-                    raise ProviderError(f"{task}: the model's answer was cut off even at the maximum output length.") from None
-                max_tokens = min(65536, max_tokens * 2)
-                log.warning("%s: answer truncated, retrying with max_output_tokens=%d", task, max_tokens)
+        first = max_tokens = self.initial_max_tokens()
+        loops = 0
+        try:
+            while True:
+                try:
+                    text, meta = self._with_retries(system, prompt, images, video, tools, payload, task, max_tokens)
+                    break
+                except (Truncated, Looping) as exc:
+                    reason = exc.reason if isinstance(exc, Looping) else looping(exc.text)
+                    if reason:
+                        kept = self._keep_partial(task, exc.text, reason, partial_ok)
+                        if kept is not None:
+                            return kept
+                        loops += 1
+                        if loops > 1:
+                            raise ProviderError(f"{task}: the AI got stuck repeating itself twice ({reason}), so this "
+                                                "one is skipped for now.") from None
+                        log.warning("%s: the AI started repeating itself (%s); asking once more with settings that "
+                                    "discourage it.", task, reason)
+                        self.discourage_repeats(reason)
+                        continue
+                    if self.local and max_tokens >= 2 * first:
+                        # One bigger budget for a model on this computer, not four: each doubling can take an hour.
+                        kept = self._keep_partial(task, exc.text, f"cut off at {max_tokens} tokens", partial_ok)
+                        if kept is not None:
+                            return kept
+                        raise ProviderError(f"{task}: the answer was cut off at {max_tokens} tokens, even after a "
+                                            "bigger try, so this one is skipped for now.") from None
+                    if max_tokens >= 65536:
+                        raise ProviderError(f"{task}: the model's answer was cut off even at the maximum output "
+                                            "length.") from None
+                    max_tokens = min(65536, max_tokens * 2)
+                    log.warning("%s: answer truncated, retrying with max_output_tokens=%d", task, max_tokens)
+        finally:
+            self.discourage_repeats("")
         control.emit("ai_call", task=task, calls=self.calls, cache_hits=self.cache_hits)
         try:
             data = parse_json_loose(text)
@@ -227,6 +349,23 @@ class Provider:
                 raise ProviderError(f"{task}: the model's output isn't valid JSON even after repair ({exc2}).") from None
         write_json(path, {"task": task, "provider": self.name, "model": self.model, "json": data, "meta": meta})
         return data, meta
+
+    def _keep_partial(self, task: str, text: str, reason: str, partial_ok) -> tuple[Any, dict] | None:
+        """The complete start of a cut-off or looping answer, when the caller says that's worth keeping. Not cached, so
+        redoing the reel asks again."""
+        if not partial_ok or not text:
+            return None
+        data = salvage_json(text)
+        if data is None or not partial_ok(data):
+            return None
+        n = len(data.get("claims") or []) if isinstance(data, dict) else len(data) if isinstance(data, list) else 0
+        log.warning("%s: the AI's answer went wrong (%s); kept the complete part (%d claim%s). Redo the reel to ask "
+                    "again.", task, reason, n, "" if n == 1 else "s")
+        control.emit("ai_call", task=task, calls=self.calls, cache_hits=self.cache_hits)
+        return data, {"partial": reason}
+
+    def discourage_repeats(self, reason: str) -> None:
+        """Ask the next request to avoid repeating itself ("" to go back to normal). Providers that can, do."""
 
     def list_models(self) -> list[str]:
         return []
@@ -473,6 +612,10 @@ class OllamaProvider(Provider):
         super().__init__(*args, **kwargs)
         self._device_checked = False
         self._num_ctx = 0  # the largest context asked for so far
+        self._anti_loop = ""  # why the next request should discourage repeats ("" = normal settings)
+
+    def discourage_repeats(self, reason: str) -> None:
+        self._anti_loop = reason
 
     def initial_max_tokens(self) -> int:
         # A reel's answer is 1,000 to 4,000 tokens; a larger budget only makes the context (and memory) larger.
@@ -495,6 +638,13 @@ class OllamaProvider(Provider):
             body["format"] = "json"
         if "think" not in self.dropped_params:
             body["think"] = bool(self.cfg.ollama_think)
+        if self._anti_loop:
+            # Penalise repeats, and sample a little more freely: loops are a greedy-decoding failure. Padding with
+            # blank space comes from JSON mode itself, so that retry writes plain text (the parser copes).
+            body["options"].update(repeat_penalty=1.15, repeat_last_n=512, presence_penalty=1.0, temperature=0.7,
+                                   top_p=0.9, top_k=40)
+            if "blank space" in self._anti_loop:
+                body.pop("format", None)
         if not self._device_checked:
             self._device_checked = True
             timer = threading.Timer(45.0, self._warn_if_on_processor)
@@ -502,7 +652,7 @@ class OllamaProvider(Provider):
             timer.start()
         url = self.cfg.ollama_url.rstrip("/") + "/api/chat"
         try:
-            content, final = self._stream(url, body)
+            content, final = self._stream(url, body, task)
         except HTTPError as exc:
             if exc.status == 404 or re.search(r"model .*not found", exc.text, re.I):
                 raise FatalProviderError(f"Ollama model {self.model!r} isn't installed: run `ollama pull {self.model}`.") from exc
@@ -514,16 +664,19 @@ class OllamaProvider(Provider):
                                       payload=payload, task=task, max_tokens=max_tokens)
             raise
         if final.get("done_reason") == "length":
-            raise Truncated(task)
+            raise Truncated(task, content)
         seconds = {k: round(int(final.get(f"{k}_duration") or 0) / 1e9, 2)
                    for k in ("load", "prompt_eval", "eval", "total")}
         return content, {"usage": {"prompt": final.get("prompt_eval_count"), "output": final.get("eval_count")},
                          "seconds": seconds, "num_ctx": body["options"]["num_ctx"]}
 
-    def _stream(self, url: str, body: dict) -> tuple[str, dict]:
+    def _stream(self, url: str, body: dict, task: str = "") -> tuple[str, dict]:
         """Ollama sends its answer piece by piece, so a slow computer is fine as long as pieces keep coming. Only a
         silence longer than ollama_timeout counts as a timeout (reading many frames on a processor can take minutes
-        before the first piece). A model that went silent once usually does again, so that's retried only once."""
+        before the first piece). A model that went silent once usually does again, so that's retried only once.
+
+        A model that gets stuck repeating itself is stopped as soon as that shows (closing the connection stops
+        Ollama too), rather than left writing until its budget runs out."""
         wait = float(self.cfg.ollama_timeout)
         quiet = f"timeout: the local AI model sent nothing for {wait / 60:.0f} minutes"
         try:
@@ -539,7 +692,9 @@ class OllamaProvider(Provider):
                     raise RetryableError(f"HTTP {resp.status_code}: {text[:300]}")
                 raise HTTPError(resp.status_code, text)
             parts: list[str] = []
+            thoughts: list[str] = []
             final: dict = {}
+            size = checked = 0
             try:
                 for raw in resp.iter_lines():
                     control.check_stop()
@@ -551,12 +706,23 @@ class OllamaProvider(Provider):
                         continue
                     if chunk.get("error"):
                         raise RetryableError(f"Ollama: {str(chunk['error'])[:300]}")
-                    piece = (chunk.get("message") or {}).get("content")
+                    message = chunk.get("message") or {}
+                    piece, thought = message.get("content"), message.get("thinking")
                     if piece:
                         parts.append(piece)
+                        size += len(piece)
+                    if thought:
+                        thoughts.append(thought)
+                        size += len(thought)
                     if chunk.get("done"):
                         final = chunk
                         break
+                    if size - checked >= 400:
+                        checked = size
+                        for stream in (parts, thoughts):
+                            reason = looping("".join(stream)) if stream else ""
+                            if reason:
+                                raise Looping(task or "answer", "".join(parts), reason)
             except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
                 raise RetryableError(quiet, max_attempts=2) from exc
         if not final:

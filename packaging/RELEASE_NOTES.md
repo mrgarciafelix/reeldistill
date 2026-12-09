@@ -1,3 +1,8 @@
+### What's new in 0.2.5
+
+- **An AI that gets stuck on a reel is stopped right away.** A model on your computer can get stuck repeating itself (or padding its answer with blank space) until it runs out of room, then gets asked again with twice the room, which could take hours on one reel. Now the app notices the loop as it happens and stops it. It keeps the claims written before things went wrong, or asks once more with settings that discourage repeating, and otherwise skips the reel for the next run. A model on your computer also gets one bigger budget for a long answer, not four.
+- Claims repeated word for word in one reel are kept once.
+
 ### What's new in 0.2.4
 
 - **Speech recognition on your NVIDIA graphics card.** Settings → Speech has a new **Use the graphics card** option when the app finds an NVIDIA card. It downloads the one library from NVIDIA that the driver doesn't include (cuBLAS, 550 MB, from NVIDIA's own package, checked against its published checksum), and speech then runs several times faster, which matters most with the Most accurate model. If the card can't be used, speech runs on the processor as before, and **Check everything** says why.

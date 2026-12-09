@@ -103,6 +103,7 @@ collections are always kept.
 | Speech runs on the processor although you have an NVIDIA card | Settings → Speech → **Use the graphics card** (one download). If it still can't, **Check everything** says why; updating the NVIDIA driver usually fixes it. |
 | Speech recognition fails on the graphics card | Collection → Settings → "Use the graphics card for speech" → Never. |
 | Ollama takes many minutes per reel | Run **Check everything**: it says how much of the model fits on the graphics card. Pick the smaller model it names, or Gemini. |
+| "The AI got stuck on a reel" | The model kept repeating itself. The app stopped it and skips the reel until the next run; a bigger model or Gemini usually handles it. |
 
 ## Building from source
 

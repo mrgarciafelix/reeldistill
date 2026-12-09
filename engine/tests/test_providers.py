@@ -8,7 +8,8 @@ import pytest
 
 from reeldistill.config import AICfg
 from reeldistill.providers import (AnthropicProvider, GeminiProvider, ImagePart, OllamaProvider, OpenAIProvider,
-                                   ProviderError, QuotaExhausted, ollama_placement, smaller_model)
+                                   ProviderError, QuotaExhausted, looping, ollama_placement, salvage_json, smaller_model)
+from reeldistill.understand import normalize_card, usable_card
 
 
 class Fake:
@@ -365,3 +366,97 @@ def test_ollama_warns_once_when_running_on_the_processor(ollama, ai, tmp_path, c
     with caplog.at_level("WARNING", logger="reeldistill"):
         p._warn_if_on_processor()
     assert "processor" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# a model stuck in a loop
+# ---------------------------------------------------------------------------
+
+GOOD_CARD = json.dumps({
+    "language": "en", "summary": "Make web apps feel fast.", "topics": ["ux", "performance"], "has_knowledge": True,
+    "claims": [{"kind": "do", "statement": f"In web apps, do thing number {i} to feel faster", "conditions": "",
+                "rationale": "", "evidence": [{"modality": "audio", "t": 1.5 * i, "quote": "do it"}],
+                "absolutist": False, "code": ".a { color: red; }\n.b { color: red; }\n.c { color: red; }"}
+               for i in range(13)],
+    "code_snippets": [{"language": "css", "label": "good", "code": "div {\n  margin: 0;\n}\n" * 3, "t": 3.0}],
+    "tools_mentioned": [], "promo": {"is_promotional": False, "signals": []},
+    "style": {"clickbait_hook": False, "shows_evidence": True}, "notes": ""}, indent=2)
+
+
+def test_looping_spots_stuck_models_but_not_normal_answers():
+    for cut in range(400, len(GOOD_CARD) + 1, 400):  # checked as it streams in
+        assert looping(GOOD_CARD[:cut]) == "", cut
+    assert "blank space" in looping(GOOD_CARD[:900] + "\n" * 150 + " " * 100)
+    assert "in a row" in looping(GOOD_CARD[:900] + '{"kind": "do"}, ' * 60)
+    assert "in a row" in looping('{"code": "' + "!" * 700)
+    same = '{"kind": "do", "statement": "In CSS, use concentric radii for nested corners", "evidence": []}, '
+    assert "same claim 3 times" in looping('{"claims": [' + same + '{"kind": "dont"}, ' + same + same)
+
+
+def test_salvage_keeps_the_complete_claims_of_a_broken_answer():
+    broken = GOOD_CARD[: GOOD_CARD.index("thing number 7")]
+    data = salvage_json(broken)
+    assert [c["statement"][-25:] for c in data["claims"]][-1].endswith("number 6 to feel faster")
+    assert len(data["claims"]) == 7 and data["summary"] == "Make web apps feel fast."
+    assert salvage_json(GOOD_CARD + "\n" * 400)["claims"][12]["statement"].endswith("12 to feel faster")
+    assert salvage_json('{"summary": "only a summary so f') is None or not usable_card(salvage_json('{"summary": "s", "x'))
+    assert not usable_card({"summary": "s"}) and usable_card({"claims": ["x"]}) and usable_card({"has_knowledge": False})
+    repeated = {"claims": [{"statement": "Use keys"}, {"statement": "use keys"}, {"statement": "Use ids"}]}
+    assert [c["statement"] for c in normalize_card(repeated, "r")["claims"]] == ["Use keys", "Use ids"]
+
+
+def stuck(piece_text, n=400):
+    return [(0, piece(GOOD_CARD[:700]))] + [(0, piece(piece_text))] * n + [(0, DONE)]
+
+
+def test_ollama_stops_a_looping_answer_early_and_keeps_its_complete_part(ollama, ai, tmp_path):
+    ai.ollama_url = ollama.url
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    p._device_checked = True
+    ollama.replies.append(stuck('{"kind": "do"}, '))
+    data, meta = p.generate_json(task="understand", system="s", prompt="loop-1", partial_ok=usable_card)
+    assert meta["partial"].startswith("the same") and data["summary"] == "Make web apps feel fast."
+    assert len(data["claims"]) >= 1 and len(ollama.requests) == 1  # no bigger budget, no second request
+    # Not cached: redoing the reel asks again.
+    ollama.replies.append([(0, piece('{"claims": [{"statement": "fine"}]}')), (0, DONE)])
+    assert p.generate_json(task="understand", system="s", prompt="loop-1")[0] == {"claims": [{"statement": "fine"}]}
+
+
+def test_ollama_asks_once_more_with_anti_repeat_settings_then_gives_up(ollama, ai, tmp_path):
+    ai.ollama_url = ollama.url
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    p._device_checked = True
+    # Blank space before any claim: nothing worth keeping, so ask again, in plain-text mode with repeat penalties.
+    ollama.replies.append([(0, piece('{"summary": "s", ')), *[(0, piece("\n"))] * 400, (0, DONE)])
+    ollama.replies.append([(0, piece('{"claims": [{"statement": "ok now"}]}')), (0, DONE)])
+    data, _ = p.generate_json(task="understand", system="s", prompt="loop-2", partial_ok=usable_card)
+    assert data == {"claims": [{"statement": "ok now"}]}
+    retry = ollama.requests[-1]
+    assert "format" not in retry and retry["options"]["repeat_penalty"] > 1 and retry["options"]["num_predict"] == 4096
+    # The next request is back to normal settings.
+    ollama.replies.append([(0, piece('{"a": 1}')), (0, DONE)])
+    p.generate_json(task="understand", system="s", prompt="next")
+    assert ollama.requests[-1]["format"] == "json" and "repeat_penalty" not in ollama.requests[-1]["options"]
+    # Stuck twice: skipped for now, with a plain reason.
+    ollama.replies.append(stuck('{"kind": "do"}, '))
+    ollama.replies.append(stuck('{"kind": "dont"}, '))
+    with pytest.raises(ProviderError, match="stuck repeating itself twice"):
+        p.generate_json(task="assign", system="s", prompt="loop-3")
+
+
+def test_a_local_model_gets_one_bigger_budget_not_four(ollama, ai, tmp_path):
+    ai.ollama_url = ollama.url
+    p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
+    p._device_checked = True
+    cut = dict(DONE, done_reason="length")
+    long_start = GOOD_CARD[: GOOD_CARD.index("thing number 9")]
+    ollama.replies.append([(0, piece(long_start)), (0, cut)])
+    ollama.replies.append([(0, piece(long_start)), (0, cut)])
+    data, meta = p.generate_json(task="understand", system="s", prompt="long", partial_ok=usable_card)
+    assert [r["options"]["num_predict"] for r in ollama.requests] == [4096, 8192]
+    assert meta["partial"] == "cut off at 8192 tokens" and len(data["claims"]) == 9
+    ollama.replies.append([(0, piece('{"x": ')), (0, cut)])
+    ollama.replies.append([(0, piece('{"x": ')), (0, cut)])
+    with pytest.raises(ProviderError, match="even after a bigger try"):
+        p.generate_json(task="consolidate", system="s", prompt="long-2")
+    assert len(ollama.requests) == 4

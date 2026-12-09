@@ -90,6 +90,15 @@ def _modality(e: dict) -> str:
     return "audio" if _first(e, "t", "time", "timestamp") is not None else "caption"
 
 
+def usable_card(raw: Any) -> bool:
+    """Is the complete start of a cut-off answer worth keeping as the reel's card? Only with claims in it (or a clear
+    "nothing technical here"): a summary alone would hide the reel's content."""
+    if not isinstance(raw, dict):
+        return False
+    claims = [c for c in raw.get("claims") or [] if isinstance(c, (dict, str))]
+    return bool(claims) or raw.get("has_knowledge") is False
+
+
 def normalize_card(raw: Any, item_id: str) -> dict:
     """Coerce whatever the model returned into the card schema. Never raises on odd shapes."""
     if isinstance(raw, list):
@@ -97,14 +106,16 @@ def normalize_card(raw: Any, item_id: str) -> dict:
     if not isinstance(raw, dict):
         raw = {}
     claims = []
+    seen: set[str] = set()
     for c in raw.get("claims") or []:
         if isinstance(c, str):
             c = {"statement": c}
         if not isinstance(c, dict):
             continue
         statement = _s(_first(c, "statement", "claim", "text"), 600)
-        if not statement:
+        if not statement or statement.lower() in seen:  # a model stuck in a loop repeats claims word for word
             continue
+        seen.add(statement.lower())
         evidence = []
         for e in (c.get("evidence") or [])[:5]:
             if isinstance(e, str):
@@ -244,10 +255,14 @@ class Understander:
                                            lang=cfg.collection.output_language)
         payload = {"item": item, "segments": inp["segments"], "ocr_lines": inp["ocr_lines"], "promo_cues": promo_cues}
         raw, meta = self.provider.generate_json(task="understand", system=system, prompt=prompt, images=inp["images"],
-                                                video=inp["video"], payload=payload)
+                                                video=inp["video"], payload=payload, partial_ok=usable_card)
         card = normalize_card(raw, item_id)
         card["_fp"] = fp
         card["model"] = f"{self.provider.name}/{self.provider.model}"
+        if meta.get("partial"):  # the AI's answer went wrong part-way: the claims before that are kept
+            card["partial"] = meta["partial"]
+            note = f"The AI's answer went wrong part-way ({meta['partial']}); only the claims before that are here."
+            card["notes"] = (card["notes"] + " " + note).strip()
         card["inputs"] = {"frames": len(inp["images"]), "transcript_segments": len(inp["segments"]),
                           "ocr_lines": len(inp["ocr_lines"]), "native_video": inp["video"] is not None}
         ws.save(item_id, "card.json", card)
