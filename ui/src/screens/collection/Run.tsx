@@ -8,6 +8,7 @@ import {
   Clock,
   FlaskConical,
   Hourglass,
+  ListChecks,
   Loader2,
   Pause,
   Play,
@@ -19,10 +20,12 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, type CollectionSummary, type Job, type LogLine, type Problem } from "../../api";
+import FixButton, { ACTION_LABEL } from "../../components/FixButton";
+import PreflightModal from "./Preflight";
 import { Badge, Button, Callout, Drawer, Progress, Spinner } from "../../components/ui";
 import { desktop } from "../../desktop";
 import InstagramModal, { connectInstagram } from "../../modals/Instagram";
-import { isActive, loadJobLog, refreshSetup, toast, useLatestJob, useStore } from "../../store";
+import { isActive, loadJobLog, toast, useLatestJob, useStore } from "../../store";
 import { ago, classes, go, plural, quotaResetLocal, STAGE_LABELS } from "../../util";
 
 export interface RunRequest {
@@ -145,6 +148,7 @@ function Prerequisites({ c }: { c: CollectionSummary }) {
 function StartCard({ c }: { c: CollectionSummary }) {
   const setup = useStore((s) => s.setup)!;
   const [busy, setBusy] = useState("");
+  const [checking, setChecking] = useState(false);
   const samples = c.source?.kind === "samples";
   const noSource = !c.source || c.source.kind === "none";
   const run = async (mode: RunRequest["mode"]) => {
@@ -191,11 +195,21 @@ function StartCard({ c }: { c: CollectionSummary }) {
           </button>
         </div>
       )}
+      <div className="preflight-hint mt">
+        <Button size="sm" icon={<ListChecks size={15} />} onClick={() => setChecking(true)}>
+          Check everything first
+        </Button>
+        <span className="small muted">
+          A minute or two: really tests Instagram, speech recognition and the AI, and how fast they are on this
+          computer. Nothing is analysed yet.
+        </span>
+      </div>
       {c.source?.kind === "instagram" && (
         <p className="small muted mt">
           Downloads from Instagram go slowly on purpose (a pause between posts) so your account isn't flagged.
         </p>
       )}
+      {checking && <PreflightModal c={c} onClose={() => setChecking(false)} />}
     </div>
   );
 }
@@ -293,6 +307,7 @@ function RunCard({
 }) {
   const [stopping, setStopping] = useState(false);
   const [busy, setBusy] = useState("");
+  const [checking, setChecking] = useState(false);
   const p = job.progress || {};
   const mode = job.meta?.mode;
   const failedItems = job.failed_items || [];
@@ -401,6 +416,11 @@ function RunCard({
             )}
           </>
         )}
+        {!active && (
+          <Button kind="ghost" icon={<ListChecks size={16} />} onClick={() => setChecking(true)}>
+            Check everything
+          </Button>
+        )}
         <span className="small muted">
           {active
             ? "You can leave this screen: the run keeps going. Stopping (or quitting the app) keeps everything finished so far."
@@ -411,88 +431,32 @@ function RunCard({
       </div>
 
       <RunLog jobId={live?.id} active={active} />
+      {checking && <PreflightModal c={c} onClose={() => setChecking(false)} />}
     </div>
   );
 }
 
-const ACTION_LABEL: Record<string, string> = {
-  connect_instagram: "Log in to Instagram",
-  setup_ai: "Enter the key again",
-  choose_model: "Choose a model",
-  setup_speech: "Speech settings",
-  start_ollama: "Start Ollama",
-  edit_source: "Change the link",
-  retry_item: "See the reel",
-};
-
 export function ProblemCallout({ problem, c }: { problem: Problem; c: CollectionSummary }) {
-  const [busy, setBusy] = useState(false);
-  const [igModal, setIgModal] = useState(false);
   const tone = problem.level === "error" ? "bad" : problem.level === "warning" ? "warn" : "info";
-
-  const act = async () => {
-    setBusy(true);
-    try {
-      switch (problem.action) {
-        case "connect_instagram":
-          if (desktop) await connectInstagram();
-          else setIgModal(true);
-          break;
-        case "setup_ai":
-        case "choose_model":
-          go("settings/ai");
-          break;
-        case "setup_speech":
-          go("settings/speech");
-          break;
-        case "start_ollama":
-          await api.post("/api/ollama/start");
-          await refreshSetup();
-          toast("Ollama is running.", "success");
-          break;
-        case "edit_source":
-          go(`c/${c.id}/settings`);
-          break;
-        case "retry_item":
-          go(`c/${c.id}/reels?filter=failed`);
-          break;
-      }
-    } catch (e: any) {
-      toast(e.message, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const label = ACTION_LABEL[problem.action];
   return (
-    <>
-      <Callout
-        tone={tone}
-        title={problem.title}
-        actions={
-          label ? (
-            <Button size="sm" kind={tone === "bad" ? "primary" : "secondary"} busy={busy} onClick={act}>
-              {label}
-            </Button>
-          ) : undefined
-        }
-      >
-        {problem.message}
-        {problem.action === "resume_later" && <> The limit resets at {quotaResetLocal()} your time.</>}
-        {problem.text && (
-          <details className="mt">
-            <summary className="small muted" style={{ cursor: "pointer" }}>
-              Technical details
-            </summary>
-            <code className="small" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-              {problem.text}
-            </code>
-          </details>
-        )}
-      </Callout>
-      {igModal && <InstagramModal onClose={() => setIgModal(false)} />}
-    </>
+    <Callout
+      tone={tone}
+      title={problem.title}
+      actions={ACTION_LABEL[problem.action] ? <FixButton action={problem.action} c={c} kind={tone === "bad" ? "primary" : "secondary"} /> : undefined}
+    >
+      {problem.message}
+      {problem.action === "resume_later" && <> The limit resets at {quotaResetLocal()} your time.</>}
+      {problem.text && (
+        <details className="mt">
+          <summary className="small muted" style={{ cursor: "pointer" }}>
+            Technical details
+          </summary>
+          <code className="small" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+            {problem.text}
+          </code>
+        </details>
+      )}
+    </Callout>
   );
 }
 

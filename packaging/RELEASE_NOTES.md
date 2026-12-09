@@ -1,3 +1,7 @@
+### What's new in 0.2.3
+
+- **Check everything before a run.** The Run screen has a new **Check everything** button. In a minute or two, without starting the run, it really tests what a run needs: the built-in tools, free disk space, your graphics card, the Instagram login (it asks Instagram for the collection's newest post), speech recognition (it loads the model and transcribes part of a downloaded reel, and says whether it uses the graphics card) and the AI (a real request with a test image). For an AI on your computer (Ollama) it also says how much of the model fits on the graphics card and about how long a reel will take. Every problem comes with a button that fixes it.
+
 ### What's new in 0.2.2
 
 - **Much less work per reel for an AI on your own computer (Ollama).** Each reel now gets 6 frames at 768 px instead of 16 full-size ones (the on-screen text of every frame is still included), and the app asks Ollama for only the memory that reel needs instead of a fixed 32k context. That memory sits next to the model on the graphics card, so the model fits on the card instead of spilling onto the processor, which is what made reels take 20+ minutes. If a model still only partly fits, the run says so and names a smaller one.

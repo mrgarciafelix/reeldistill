@@ -55,6 +55,9 @@ class MockProvider(Provider):
         return json.dumps(data, ensure_ascii=False), {"mock": True}
 
     # -- tasks ------------------------------------------------------------------
+    def _preflight(self, p: dict) -> dict:  # the "Check everything" test request (a red test image)
+        return {"ok": True, "background_color": "red", "words": ["red", "white", "square", "test", "image"]}
+
     def _understand(self, p: dict) -> dict:
         item = p.get("item", {})
         claims, seen = [], set()

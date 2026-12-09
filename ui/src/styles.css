@@ -174,6 +174,9 @@ pre {
 .icon-bad {
   color: var(--bad);
 }
+.icon-warn {
+  color: var(--warn);
+}
 .icon-muted {
   color: var(--muted);
 }
@@ -1632,4 +1635,33 @@ pre.code {
 }
 .log::-webkit-scrollbar-thumb {
   background-color: #3a3a45;
+}
+
+/* "Check everything" results */
+.preflight-list {
+  margin-top: 10px;
+}
+.preflight-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.preflight-row:last-child {
+  border-bottom: 0;
+}
+.preflight-row > svg {
+  flex: none;
+  margin-top: 1px;
+}
+.preflight-row.status-pending {
+  opacity: 0.55;
+}
+.preflight-hint {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }

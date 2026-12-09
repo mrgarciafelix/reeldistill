@@ -101,7 +101,25 @@ async function run({ win, backend, dir, log }) {
     await sleep(1500);
     await shot(win, dir, "05-reels");
 
-    report.ok = !!(job && job.status === "done" && hb && summary.handbook && summary.handbook.points > 0 && report.tools_ok && report.keystore.ok);
+    // "Check everything": the button on the run screen opens the checks, which really test the tools, the disk,
+    // speech recognition and the AI (the mock one here) in a separate process.
+    await win.webContents.executeJavaScript(`location.hash = "#/c/${cid}/run"`, true);
+    await waitFor(win, "document.querySelector('.run-actions')", 20000);
+    await win.webContents.executeJavaScript(
+      `[...document.querySelectorAll('.run-actions button')].find((b) => b.textContent.includes('Check everything')).click()`,
+      true,
+    );
+    const checked = await waitFor(win, "document.querySelector('[data-preflight=\"done\"]')", 5 * 60000);
+    await sleep(800);
+    await shot(win, dir, "06-check-everything");
+    const pf = (await backend.request("GET", "/api/jobs")).find((j) => j.kind === "preflight");
+    const checks = ((pf && pf.result && pf.result.checks) || []).map((c) => ({ id: c.id, status: c.status, detail: c.detail }));
+    const byId = Object.fromEntries(checks.map((c) => [c.id, c.status]));
+    report.preflight = { shown: checked, status: pf && pf.status, message: pf && pf.message, checks };
+    report.preflight.ok = !!checked && checks.length === 6 && checks.every((c) => !["pending", "running"].includes(c.status)) && byId.tools === "ok" && byId.ai === "ok";
+    step("check-everything", { ok: report.preflight.ok, statuses: byId });
+
+    report.ok = !!(job && job.status === "done" && hb && summary.handbook && summary.handbook.points > 0 && report.tools_ok && report.keystore.ok && report.preflight.ok);
     step("done", { ok: report.ok });
   } catch (err) {
     report.error = String(err && err.stack);

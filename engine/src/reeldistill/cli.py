@@ -1,4 +1,5 @@
-"""Command-line interface: reeldistill init | fetch | extract | understand | synthesize | render | run | status | doctor."""
+"""Command-line interface: reeldistill init | fetch | extract | understand | synthesize | render | run | status | doctor |
+preflight."""
 
 from __future__ import annotations
 
@@ -262,6 +263,19 @@ def cmd_doctor(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_preflight(args) -> int:
+    import json as _json
+
+    from . import preflight
+
+    ws = _workspace(args)
+    cfg = _config(ws, args)
+    results = preflight.run(cfg, ws, instagram_url=args.instagram or "")
+    if getattr(args, "json", False):
+        print(_json.dumps(results, ensure_ascii=False, indent=2))
+    return 1 if any(r["status"] == "error" for r in results) else 0
+
+
 def cmd_collections(args) -> int:
     from .ingest import IngestError, list_collections, parse_export
 
@@ -347,6 +361,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--offline", action="store_true", help="don't contact the provider")
     sp.add_argument("--json", action="store_true", help="print the checks as JSON")
     sp.set_defaults(func=cmd_doctor)
+
+    sp = sub.add_parser("preflight", help="check everything a run needs, with real tests: tools, disk space, graphics "
+                                          "card, Instagram, speech recognition and the AI")
+    sp.add_argument("--instagram", metavar="URL", help="a saved-collection link to test the Instagram login with")
+    sp.add_argument("--json", action="store_true", help="also print the results as JSON")
+    sp.set_defaults(func=cmd_preflight)
 
     sp = sub.add_parser("collections", help="list the collections inside an Instagram data export")
     sp.add_argument("export")

@@ -1,5 +1,5 @@
 ; ReelDistill installer (NSIS). Built by packaging/build.py:
-;   makensis -DVERSION=0.2.2 -DAPPDIR=dist/ReelDistill -DOUTFILE=dist/ReelDistill-Setup-0.2.2.exe -DICON=packaging/icon.ico installer.nsi
+;   makensis -DVERSION=0.2.3 -DAPPDIR=dist/ReelDistill -DOUTFILE=dist/ReelDistill-Setup-0.2.3.exe -DICON=packaging/icon.ico installer.nsi
 ;
 ; Per-user install: no administrator rights, nothing outside the user's own folders. Settings, keys, the Instagram
 ; login and the speech model live outside the install folder, so updates keep them.

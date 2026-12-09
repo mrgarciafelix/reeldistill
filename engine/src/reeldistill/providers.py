@@ -515,7 +515,10 @@ class OllamaProvider(Provider):
             raise
         if final.get("done_reason") == "length":
             raise Truncated(task)
-        return content, {"usage": {"prompt": final.get("prompt_eval_count"), "output": final.get("eval_count")}}
+        seconds = {k: round(int(final.get(f"{k}_duration") or 0) / 1e9, 2)
+                   for k in ("load", "prompt_eval", "eval", "total")}
+        return content, {"usage": {"prompt": final.get("prompt_eval_count"), "output": final.get("eval_count")},
+                         "seconds": seconds, "num_ctx": body["options"]["num_ctx"]}
 
     def _stream(self, url: str, body: dict) -> tuple[str, dict]:
         """Ollama sends its answer piece by piece, so a slow computer is fine as long as pieces keep coming. Only a

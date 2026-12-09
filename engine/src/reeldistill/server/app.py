@@ -373,6 +373,10 @@ def create_app(service: Service, token: str, static_dir: Path | None = None, on_
     def run(cid: str, body: RunBody):
         return service.start_run(cid, body.mode, body.stage, body.only, body.force, body.retaxonomy).snapshot()
 
+    @app.post("/api/collections/{cid}/preflight")
+    def preflight(cid: str):
+        return service.start_preflight(cid).snapshot()
+
     @app.post("/api/collections/{cid}/stop")
     def stop(cid: str):
         service.stop_run(cid)

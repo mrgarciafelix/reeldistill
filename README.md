@@ -48,6 +48,12 @@ appears, and click **Use this collection**. Or try the seven sample reels first,
 
 ## Using it
 
+- **Check everything.** Before a run, the Run screen's **Check everything** really tests what the run needs, in a
+  minute or two: the built-in tools, disk space, the graphics card, the Instagram login (it asks Instagram for the
+  collection's newest post), speech recognition (it loads the model and transcribes part of a downloaded reel) and
+  the AI (a real request with an image). For Ollama it also says how much of the model fits on the graphics card
+  and about how long a reel takes. Every problem has a button that fixes it. (`reeldistill preflight` does the
+  same from the command line.)
 - **Run.** Start with "Try 5 reels first": you see a real handbook in a few minutes before spending time and AI
   quota on the whole collection. A run shows each step live, can be stopped at any time, and continues where it
   stopped. If Gemini's free daily quota runs out, the run stops cleanly and tells you when to continue.
@@ -93,6 +99,7 @@ collections are always kept.
 | Instagram says the login expired | Settings → Instagram → Log in again. |
 | Instagram is rate-limiting | Stop, wait a few hours, run again: finished reels are kept. |
 | Speech recognition fails on the graphics card | Collection → Settings → "Use the graphics card for speech" → Never. |
+| Ollama takes many minutes per reel | Run **Check everything**: it says how much of the model fits on the graphics card. Pick the smaller model it names, or Gemini. |
 
 ## Building from source
 

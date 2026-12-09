@@ -507,6 +507,46 @@ class Service:
         except JobError as exc:
             raise ServiceError(str(exc), 409) from exc
 
+    def start_preflight(self, cid: str) -> Job:
+        """Check everything a run of this collection needs, with real tests (see reeldistill.preflight)."""
+        entry = self._entry(cid)
+        root = Path(entry["path"])
+        src = entry.get("source") or {}
+        args = ["preflight"]
+        if src.get("kind") == "instagram" and src.get("value"):
+            args += ["--instagram", src["value"]]
+        job = Job("preflight", "Checking everything", collection_id=cid, meta={"collection": entry["name"]})
+        overrides, env = self.overrides(), self.run_env()
+
+        def target(mgr: JobManager, job: Job) -> None:
+            job.progress.update(label="Starting the checks…", percent=None)
+            mgr.touch(job)
+            run_commands(mgr, job, root, [args], overrides, env)
+            checks = job.result.get("checks") or []
+            if job.status == "stopped" or not checks:
+                return
+            errors = [c for c in checks if c.get("status") == "error"]
+            warnings = [c for c in checks if c.get("status") == "warning"]
+            unfinished = [c for c in checks if c.get("status") in ("pending", "running")]
+            job.status = "done" if not unfinished else "failed"
+            job.problems = []  # the checks say it better than log hints
+            if unfinished:
+                job.message = "The checks stopped early. See the details below."
+            elif errors:
+                job.message = (f"{len(errors)} thing{'s' if len(errors) != 1 else ''} to fix before running: "
+                               + ", ".join(c['label'] for c in errors) + ".")
+            elif warnings:
+                job.message = "Ready to run, with " + (f"{len(warnings)} suggestions." if len(warnings) > 1
+                                                       else "one suggestion.")
+            else:
+                job.message = "Everything works. Ready to run."
+            job.result["ok"] = not errors and not unfinished
+
+        try:
+            return self.jobs.start(job, target)
+        except JobError as exc:
+            raise ServiceError(str(exc), 409) from exc
+
     def stop_run(self, cid: str) -> None:
         entry = self._entry(cid)
         for job in self.jobs.active(collection_id=cid):

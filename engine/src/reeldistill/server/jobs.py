@@ -31,7 +31,7 @@ SYNTH_STEPS = [("taxonomy", 0.05), ("assign", 0.15), ("consolidate", 0.40), ("cr
                ("verify", 0.25), ("overview", 0.05)]
 STAGE_VERBS = {"fetch": "Downloading", "extract": "Reading", "understand": "Understanding",
                "synthesize": "Building the handbook", "render": "Writing the handbook"}
-PIPELINE_KINDS = {"run", "instagram_check"}
+PIPELINE_KINDS = {"run", "instagram_check", "preflight"}
 
 
 def now_iso() -> str:
@@ -398,6 +398,26 @@ def handle_event(mgr: JobManager, job: Job, ev: dict) -> None:
             c["items"] = ev.get("total")
         if stage == "synthesize" and ev.get("points") is not None:
             c["points"] = ev.get("points")
+    elif kind == "preflight_start":
+        job.result["checks"] = [dict(chk, status="pending", detail="", fix="", action="none")
+                                for chk in ev.get("checks") or []]
+    elif kind == "check":
+        chk = ev.get("check") or {}
+        checks = job.result.setdefault("checks", [])
+        for i, old in enumerate(checks):
+            if old.get("id") == chk.get("id") and (old.get("status") in ("pending", "running")
+                                                     or chk.get("status") != "running"):
+                checks[i] = chk
+                break
+        else:
+            checks.append(chk)
+        if chk.get("status") == "running":
+            p["label"] = f"Checking: {chk.get('label', '')}…"
+            p["done"] = sum(1 for x in checks if x.get("status") not in ("pending", "running"))
+            p["total"] = len(checks)
+    elif kind == "preflight_done":
+        job.result["errors"] = ev.get("errors", 0)
+        job.result["warnings"] = ev.get("warnings", 0)
     elif kind == "stopped":
         p["stopping"] = True
     elif kind == "exit":
