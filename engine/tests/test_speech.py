@@ -131,3 +131,57 @@ def test_run_transcribes_every_reel_with_the_downloaded_model(tmp_path, fake_whi
             assert [s["text"] for s in transcript["segments"]][:1] == ["Use keys, not array indexes."]
     assert with_video >= 1
     assert len(fake_whisper.loads) == 1 and len(fake_whisper.calls) >= with_video
+
+
+def test_auto_uses_the_processor_without_trying_a_card_that_lacks_cuda(tmp_path, fake_whisper, monkeypatch, caplog):
+    downloaded_model(tmp_path / "models")
+    cfg = ExtractCfg()
+    cfg.asr_models_dir = str(tmp_path / "models")
+    assert cfg.asr_device == "auto"
+    wav = tmp_path / "audio.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(np.zeros(1600, dtype="<i2").tobytes())
+
+    monkeypatch.setattr(asr, "gpu_ready", lambda: (False, "the graphics card would need NVIDIA's CUDA libraries"))
+    caplog.set_level("INFO", logger="reeldistill")
+    asr.Transcriber(cfg).transcribe(wav)
+    assert [kw["device"] for _, kw in fake_whisper.loads] == ["cpu"]
+    assert fake_whisper.loads[0][1]["compute_type"] == "int8"
+    assert "Speech runs on the processor" in caplog.text and "WARNING" not in caplog.text
+
+    fake_whisper.loads.clear()
+    monkeypatch.setattr(asr, "gpu_ready", lambda: (True, ""))
+    asr.Transcriber(cfg).transcribe(wav)
+    assert [kw["device"] for _, kw in fake_whisper.loads] == ["auto"]
+
+
+def test_gpu_ready_checks_the_cuda_libraries_on_windows(monkeypatch):
+    import sys
+    import types
+
+    import ctypes
+
+    fake_ct2 = types.SimpleNamespace(get_cuda_device_count=lambda: 1)
+    monkeypatch.setitem(sys.modules, "ctranslate2", fake_ct2)
+    monkeypatch.setattr(asr, "sys", types.SimpleNamespace(platform="win32"))
+    loaded = []
+
+    def win_dll(name, winmode=None):
+        loaded.append((name, winmode))
+        if name.startswith("cublas"):
+            raise OSError(f"{name} not found")
+        return object()
+
+    monkeypatch.setattr(ctypes, "WinDLL", win_dll, raising=False)
+    ready, why = asr.gpu_ready()
+    assert not ready and "CUDA" in why
+    assert all(mode == 0 for _, mode in loaded)  # PATH is searched, like CTranslate2 does
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, winmode=None: object(), raising=False)
+    assert asr.gpu_ready() == (True, "")
+
+    fake_ct2.get_cuda_device_count = lambda: 0  # no NVIDIA card: nothing to explain
+    assert asr.gpu_ready() == (False, "")

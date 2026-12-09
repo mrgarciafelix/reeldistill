@@ -110,8 +110,14 @@ class Transcriber:
     def _ensure(self):
         if self._model is not None:
             return
+        if self._device == "auto":
+            ready, why = gpu_ready()
+            if not ready:
+                if why:
+                    log.info("Speech runs on the processor: %s.", why)
+                self._device = "cpu"
         try:
-            self._model = self._load(self._device, self.cfg.asr_compute_type)
+            self._model = self._load(self._device, "int8" if self._device == "cpu" else self.cfg.asr_compute_type)
             return
         except Exception as exc:  # CUDA present but cuDNN/cuBLAS missing, no network for the download, etc.
             if self._device == "cpu":
@@ -160,6 +166,36 @@ class Transcriber:
             "language_probability": round(float(getattr(info, "language_probability", 0.0) or 0.0), 3),
             "segments": out,
         }
+
+
+# What CTranslate2 (CUDA 12, cuDNN 9) loads to run Whisper on an NVIDIA graphics card on Windows. NVIDIA's drivers
+# don't include them; the CUDA toolkit and cuDNN do (about 1 GB, so the app doesn't ship them).
+CUDA_DLLS = ("cublas64_12.dll", "cublasLt64_12.dll", "cudnn64_9.dll")
+
+
+def gpu_ready() -> tuple[bool, str]:
+    """Can speech run on the graphics card? (False, why) when not; why is "" when there's no NVIDIA card at all.
+    Checking first avoids a failed attempt (and a warning) on every run of a PC with a card but no CUDA libraries."""
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() < 1:
+            return False, ""
+    except Exception:
+        return False, ""
+    if sys.platform != "win32":
+        return True, ""  # elsewhere: try it, and fall back to the processor if it fails
+    import ctypes
+
+    missing = []
+    for dll in CUDA_DLLS:
+        try:
+            ctypes.WinDLL(dll, winmode=0)  # the usual search order, PATH included, like CTranslate2's own loading
+        except OSError:
+            missing.append(dll)
+    if missing:
+        return False, "the graphics card would need NVIDIA's CUDA libraries, which aren't installed"
+    return True, ""
 
 
 def _windows_safe_model(src: str) -> tuple[str, dict | None]:
