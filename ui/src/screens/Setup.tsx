@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, Bot, Cpu, FlaskConical, Instagram, LogIn, PartyPopper, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { api, type Provider } from "../api";
+import GpuSpeech from "../components/GpuSpeech";
 import SpeechPicker from "../components/SpeechPicker";
 import { Badge, Button, Callout, StatusIcon } from "../components/ui";
 import { desktop } from "../desktop";
@@ -274,6 +275,7 @@ function SpeechStep() {
       </p>
       <div className="mt-lg">
         <SpeechPicker speech={setup.speech} autoStart />
+        <GpuSpeech speech={setup.speech} />
       </div>
     </>
   );

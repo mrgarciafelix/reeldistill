@@ -114,6 +114,14 @@ export interface SpeechStatus {
   downloaded: boolean;
   catalog: SpeechModel[];
   models_dir: string;
+  gpu?: {
+    installed: boolean;
+    version: string;
+    bytes: number;
+    download_mb: number;
+    supported: boolean;
+    cards: { name: string; memory_gb: number; used_gb: number; driver: string }[];
+  };
 }
 
 export interface InstagramStatus {

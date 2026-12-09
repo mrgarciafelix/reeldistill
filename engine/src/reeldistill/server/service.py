@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .. import __version__, checks, models
+from .. import __version__, checks, gpu, models
 from ..config import CONFIG_NAME, Config
 from ..store import Workspace, read_json, write_json
 from . import ai, collection_settings, ollama
@@ -40,6 +40,7 @@ class Service:
         self.instagram = InstagramSession(appdata.instagram_dir)
         self.bus = EventBus()
         self.jobs = JobManager(self.bus)
+        self._cards: list[dict] | None = None
 
     # ------------------------------------------------------------------
     # configuration handed to every run
@@ -48,7 +49,8 @@ class Service:
         s = self.app.settings()
         pairs = ai.config_overrides(s)
         pairs += [f"extract.asr_model={s.get('speech', {}).get('model') or models.DEFAULT_SPEECH_MODEL}",
-                  f"extract.asr_models_dir={self.app.models_dir}"]
+                  f"extract.asr_models_dir={self.app.models_dir}",
+                  f"extract.asr_cuda_dir={gpu.pack_dir(self.app.models_dir)}"]
         ig = s.get("instagram", {})
         mode = ig.get("mode") or "app"
         if mode == "app":
@@ -98,7 +100,16 @@ class Service:
             catalog.append(dict(m, **models.status(self.app.models_dir, m["id"])))
         st = models.status(self.app.models_dir, current)
         return {"model": current, "downloaded": st["downloaded"], "catalog": catalog,
-                "models_dir": str(self.app.models_dir)}
+                "models_dir": str(self.app.models_dir),
+                "gpu": dict(gpu.status(self.app.models_dir), cards=self.nvidia_cards())}
+
+    def nvidia_cards(self) -> list[dict]:
+        """NVIDIA graphics cards (nvidia-smi), looked up once: they don't change while the app runs."""
+        if self._cards is None:
+            from ..preflight import nvidia_cards
+
+            self._cards = nvidia_cards()
+        return self._cards
 
     def instagram_status(self) -> dict:
         ig = self.app.settings().get("instagram", {})
@@ -200,6 +211,35 @@ class Service:
             job.message = "Speech model ready."
 
         return self.jobs.start(job, target)
+
+    def start_gpu_download(self) -> Job:
+        """NVIDIA's cuBLAS, so speech runs on the graphics card (see reeldistill.gpu)."""
+        job = Job("gpu_download", "Downloading NVIDIA's graphics card library")
+
+        def target(mgr: JobManager, job: Job) -> None:
+            def progress(done: int, total: int) -> None:
+                job.progress.update(label="Downloading NVIDIA's cuBLAS", done=done, total=total,
+                                    percent=round(100 * done / total, 1) if total else None)
+                mgr.touch(job)
+
+            try:
+                gpu.download(self.app.models_dir, progress, job.stop_event.is_set)
+            except gpu.Cancelled:
+                job.status = "stopped"
+                return
+            except gpu.DownloadError as exc:
+                job.status = "failed"
+                job.message = str(exc)
+                return
+            job.message = "Speech will use the graphics card from the next run."
+
+        return self.jobs.start(job, target)
+
+    def remove_gpu_pack(self) -> dict:
+        if self.jobs.active(kind="gpu_download"):
+            raise ServiceError("Wait for the download to finish, or stop it first.", 409)
+        gpu.remove(self.app.models_dir)
+        return self.speech_status()
 
     def start_ollama_install(self) -> Job:
         job = Job("ollama_install", "Installing Ollama")
@@ -521,13 +561,21 @@ class Service:
         def target(mgr: JobManager, job: Job) -> None:
             job.progress.update(label="Starting the checks…", percent=None)
             mgr.touch(job)
-            run_commands(mgr, job, root, [args], overrides, env)
+            code = run_commands(mgr, job, root, [args], overrides, env)
             checks = job.result.get("checks") or []
             if job.status == "stopped" or not checks:
                 return
+            # A check that crashed the process (a native library, say) still gets an answer, and so do the rest.
+            unfinished = [c for c in checks if c.get("status") in ("pending", "running")]
+            for c in checks:
+                if c.get("status") == "running":
+                    c.update(status="error", action="none",
+                             detail=f"This check stopped the checking process (exit code {code}), so it has no answer.",
+                             fix="Check again. If it happens again, the run would stop here too: the log has details.")
+                elif c.get("status") == "pending":
+                    c.update(status="skipped", detail="Not checked, because an earlier check stopped the process.")
             errors = [c for c in checks if c.get("status") == "error"]
             warnings = [c for c in checks if c.get("status") == "warning"]
-            unfinished = [c for c in checks if c.get("status") in ("pending", "running")]
             job.status = "done" if not unfinished else "failed"
             job.problems = []  # the checks say it better than log hints
             if unfinished:

@@ -1,7 +1,7 @@
 {
   "name": "reeldistill",
   "productName": "ReelDistill",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Turn saved Instagram collections into one fact-checked handbook.",
   "main": "main.js",
   "private": true,

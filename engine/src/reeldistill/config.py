@@ -48,6 +48,7 @@ class ExtractCfg:
     asr_models_dir: str = ""            # folder with downloaded models (<dir>/<asr_model>/model.bin); "" = Hugging Face cache
     asr_language: str = ""              # "" = auto-detect per reel
     asr_device: str = "auto"            # auto | cpu | cuda
+    asr_cuda_dir: str = ""              # folder with NVIDIA's cuBLAS for the graphics card (the app downloads it)
     asr_compute_type: str = "auto"
     ocr_engine: str = "auto"            # auto | rapidocr | tesseract | none
     tesseract_cmd: str = "tesseract"

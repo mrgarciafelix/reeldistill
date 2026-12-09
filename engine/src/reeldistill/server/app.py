@@ -266,6 +266,14 @@ def create_app(service: Service, token: str, static_dir: Path | None = None, on_
     def speech_download(body: NameBody):
         return service.start_speech_download(body.model or models.DEFAULT_SPEECH_MODEL).snapshot()
 
+    @app.post("/api/speech/gpu")
+    def speech_gpu_download():
+        return service.start_gpu_download().snapshot()
+
+    @app.delete("/api/speech/gpu")
+    def speech_gpu_remove():
+        return service.remove_gpu_pack()
+
     @app.put("/api/speech")
     def speech_select(body: NameBody):
         service.app.update_settings({"speech": {"model": body.model}})

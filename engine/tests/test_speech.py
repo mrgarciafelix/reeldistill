@@ -177,8 +177,9 @@ def test_gpu_ready_checks_the_cuda_libraries_on_windows(monkeypatch):
 
     monkeypatch.setattr(ctypes, "WinDLL", win_dll, raising=False)
     ready, why = asr.gpu_ready()
-    assert not ready and "CUDA" in why
+    assert not ready and "cuBLAS" in why
     assert all(mode == 0 for _, mode in loaded)  # PATH is searched, like CTranslate2 does
+    assert {name for name, _ in loaded} <= {"cublas64_12.dll", "cublasLt64_12.dll"}  # CTranslate2 doesn't use cuDNN
 
     monkeypatch.setattr(ctypes, "WinDLL", lambda name, winmode=None: object(), raising=False)
     assert asr.gpu_ready() == (True, "")

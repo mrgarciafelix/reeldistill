@@ -39,7 +39,9 @@ A setup assistant walks you through four steps:
 2. **Connect an AI.** Gemini is free: the app opens Google AI Studio, you create a key, and the app pastes it from
    your clipboard and tests it. Ollama (on your computer) and paid providers work too.
 3. **Speech recognition.** A one-time download (about 1.6 GB for the recommended Most accurate model, 485 MB for
-   Standard). If it's interrupted, it continues where it stopped.
+   Standard). If it's interrupted, it continues where it stopped. With an NVIDIA graphics card, **Use the graphics
+   card** downloads NVIDIA's cuBLAS library (550 MB, from NVIDIA's package on PyPI, checked against its published
+   checksum) so speech runs several times faster.
 4. **Log in to Instagram.** Instagram's own login page opens in a window of its own. The app never sees your
    password, and only keeps the session on your computer. Use the account that owns the collection.
 
@@ -98,6 +100,7 @@ collections are always kept.
 | The engine doesn't start | The start screen has **Try again**, **Open the logs folder** and **Copy the details**. |
 | Instagram says the login expired | Settings → Instagram → Log in again. |
 | Instagram is rate-limiting | Stop, wait a few hours, run again: finished reels are kept. |
+| Speech runs on the processor although you have an NVIDIA card | Settings → Speech → **Use the graphics card** (one download). If it still can't, **Check everything** says why; updating the NVIDIA driver usually fixes it. |
 | Speech recognition fails on the graphics card | Collection → Settings → "Use the graphics card for speech" → Never. |
 | Ollama takes many minutes per reel | Run **Check everything**: it says how much of the model fits on the graphics card. Pick the smaller model it names, or Gemini. |
 

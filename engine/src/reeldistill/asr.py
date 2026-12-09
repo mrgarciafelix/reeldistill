@@ -87,6 +87,7 @@ class Transcriber:
         self.cfg = cfg
         self._model = None
         self._device = cfg.asr_device
+        self.gpu_error = ""  # why the graphics card wasn't used, when it was tried and failed
 
     def source(self) -> str:
         """A local model folder when one was downloaded into asr_models_dir, else the model name (Hugging Face)."""
@@ -110,6 +111,10 @@ class Transcriber:
     def _ensure(self):
         if self._model is not None:
             return
+        if self._device != "cpu" and self.cfg.asr_cuda_dir:
+            from . import gpu
+
+            gpu.activate(Path(self.cfg.asr_cuda_dir).expanduser())  # NVIDIA's cuBLAS, when the app downloaded it
         if self._device == "auto":
             ready, why = gpu_ready()
             if not ready:
@@ -119,10 +124,11 @@ class Transcriber:
         try:
             self._model = self._load(self._device, "int8" if self._device == "cpu" else self.cfg.asr_compute_type)
             return
-        except Exception as exc:  # CUDA present but cuDNN/cuBLAS missing, no network for the download, etc.
+        except Exception as exc:  # an old driver, a card CUDA 12 doesn't support, no network for the download, etc.
             if self._device == "cpu":
                 raise ASRUnavailable(str(exc)) from exc
-            log.debug("faster-whisper couldn't start on %s (%s); trying CPU.", self._device, exc)
+            self.gpu_error = str(exc)[:300]
+            log.info("Speech couldn't start on the graphics card (%s), so it runs on the processor.", self.gpu_error)
         self._device = "cpu"
         try:
             self._model = self._load("cpu", "int8")
@@ -141,6 +147,7 @@ class Transcriber:
         except RuntimeError as exc:
             if self._device != "cpu" and re.search(r"cuda|cudnn|cublas", str(exc), re.I):
                 log.warning("GPU transcription failed (%s); retrying on CPU.", exc)
+                self.gpu_error = str(exc)[:300]
                 self._device, self._model = "cpu", None
                 self._model = self._load("cpu", "int8")
                 segments, info = self._model.transcribe(audio, **kwargs)
@@ -168,9 +175,9 @@ class Transcriber:
         }
 
 
-# What CTranslate2 (CUDA 12, cuDNN 9) loads to run Whisper on an NVIDIA graphics card on Windows. NVIDIA's drivers
-# don't include them; the CUDA toolkit and cuDNN do (about 1 GB, so the app doesn't ship them).
-CUDA_DLLS = ("cublas64_12.dll", "cublasLt64_12.dll", "cudnn64_9.dll")
+# What CTranslate2's Windows build loads to run Whisper on an NVIDIA graphics card, besides the driver: cuBLAS 12 (it
+# doesn't use cuDNN). NVIDIA's driver doesn't include it; the app downloads it on request (see gpu.py).
+CUDA_DLLS = ("cublas64_12.dll", "cublasLt64_12.dll")
 
 
 def gpu_ready() -> tuple[bool, str]:
@@ -194,8 +201,11 @@ def gpu_ready() -> tuple[bool, str]:
         except OSError:
             missing.append(dll)
     if missing:
-        return False, "the graphics card would need NVIDIA's CUDA libraries, which aren't installed"
+        return False, NEEDS_CUBLAS
     return True, ""
+
+
+NEEDS_CUBLAS = "the graphics card needs NVIDIA's cuBLAS library, which the driver doesn't include"
 
 
 def _windows_safe_model(src: str) -> tuple[str, dict | None]:

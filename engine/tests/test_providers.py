@@ -261,10 +261,11 @@ def ollama():
 def test_ollama_streams_a_slow_answer_without_timing_out(ollama, ai, tmp_path):
     """A slow computer: the whole answer takes longer than the silence limit, but pieces keep coming."""
     ai.ollama_url = ollama.url
-    ai.ollama_timeout = 0.6
+    ai.ollama_timeout = 1.2  # each pause is well under it (a busy CI runner adds its own delays), all of them are over
     p = OllamaProvider(ai, "qwen3-vl:8b", tmp_path)
     p._device_checked = True
-    ollama.replies.append([(0.3, piece('{"x"')), (0.3, piece(": ")), (0.3, piece("1}")), (0.3, DONE)])
+    ollama.replies.append([(0.35, piece('{"x"')), (0.35, piece(": ")), (0.35, piece("1")), (0.35, piece("}")),
+                           (0.35, DONE)])
     data, meta = p.generate_json(task="t", system="s", prompt="P", images=[IMG])
     assert data == {"x": 1} and meta["usage"] == {"prompt": 1200, "output": 40}
     body = ollama.requests[0]

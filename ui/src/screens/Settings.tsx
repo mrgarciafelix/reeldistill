@@ -1,6 +1,7 @@
 import { ArrowUpCircle, Bot, FolderInput, FolderOpen, Info, Instagram, KeyRound, Library, LogIn, LogOut, Mic, RefreshCw, RotateCcw, Wand2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, type AIStatus, type Job } from "../api";
+import GpuSpeech from "../components/GpuSpeech";
 import SpeechPicker from "../components/SpeechPicker";
 import { Badge, Button, Callout, Field, Progress, StatusIcon, Tabs } from "../components/ui";
 import { desktop, isDesktop, openExternal } from "../desktop";
@@ -200,6 +201,7 @@ function SpeechSection() {
       <p className="muted mt">Turns what creators say into text. It runs on this computer: the audio never leaves it.</p>
       <div className="mt">
         <SpeechPicker speech={setup.speech} />
+        <GpuSpeech speech={setup.speech} />
       </div>
       <div className="row mt">
         <Button kind="ghost" size="sm" icon={<FolderOpen size={14} />} onClick={() => api.post("/api/open-folder", { target: "models" })}>

@@ -1,3 +1,8 @@
+### What's new in 0.2.4
+
+- **Speech recognition on your NVIDIA graphics card.** Settings → Speech has a new **Use the graphics card** option when the app finds an NVIDIA card. It downloads the one library from NVIDIA that the driver doesn't include (cuBLAS, 550 MB, from NVIDIA's own package, checked against its published checksum), and speech then runs several times faster, which matters most with the Most accurate model. If the card can't be used, speech runs on the processor as before, and **Check everything** says why.
+- **Check everything** now suggests this when your NVIDIA card is sitting idle.
+
 ### What's new in 0.2.3
 
 - **Check everything before a run.** The Run screen has a new **Check everything** button. In a minute or two, without starting the run, it really tests what a run needs: the built-in tools, free disk space, your graphics card, the Instagram login (it asks Instagram for the collection's newest post), speech recognition (it loads the model and transcribes part of a downloaded reel, and says whether it uses the graphics card) and the AI (a real request with a test image). For an AI on your computer (Ollama) it also says how much of the model fits on the graphics card and about how long a reel will take. Every problem comes with a button that fixes it.

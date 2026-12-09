@@ -1,8 +1,6 @@
 """The "Check everything" step: each check on its own, and the whole thing as a job of the app."""
 
-import shutil
-import wave
-from pathlib import Path
+import sys
 
 import pytest
 
@@ -33,6 +31,18 @@ def test_disk_and_graphics_card(ws, monkeypatch):
     assert gpu["status"] == "ok" and "RTX 3060 with 12 GB" in gpu["detail"]
 
 
+def test_nvidia_smi_output_is_read(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(preflight.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    out = "NVIDIA GeForce RTX 4060 Laptop GPU, 8188, [N/A], 572.16\nNVIDIA GeForce RTX 3060, 12288, 1024, 566.36\n"
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=out, returncode=0))
+    cards = preflight.nvidia_cards()
+    assert cards == [{"name": "NVIDIA GeForce RTX 4060 Laptop GPU", "memory_gb": 8.0, "used_gb": 0.0, "driver": "572.16"},
+                     {"name": "NVIDIA GeForce RTX 3060", "memory_gb": 12.0, "used_gb": 1.0, "driver": "566.36"}]
+
+
 def test_instagram_is_skipped_when_the_collection_does_not_use_it():
     assert preflight.check_instagram(Config(), "")["status"] == "skipped"
 
@@ -58,6 +68,21 @@ def test_speech_says_what_to_do(ws, tmp_path, monkeypatch):
     downloaded_model(tmp_path / "models", "turbo")
     cfg.extract.asr_model = "turbo"
     assert preflight.check_speech(cfg, ws)["status"] == "ok"
+
+    # An NVIDIA card on Windows without NVIDIA's cuBLAS: say what the card would gain, and where to get it.
+    from types import SimpleNamespace
+
+    from reeldistill import asr
+
+    cfg.extract.asr_device = "auto"
+    cfg.extract.asr_cuda_dir = str(tmp_path / "models" / "cuda")
+    monkeypatch.setattr(asr, "gpu_ready", lambda: (False, asr.NEEDS_CUBLAS))
+    monkeypatch.setattr(preflight, "nvidia_cards", lambda: [{"name": "NVIDIA GeForce RTX 3060", "memory_gb": 12.0,
+                                                             "used_gb": 1.0, "driver": "566.36"}])
+    monkeypatch.setattr(preflight, "sys", SimpleNamespace(platform="win32", executable=sys.executable))
+    card = preflight.check_speech(cfg, ws)
+    assert card["status"] == "warning" and card["action"] == "setup_speech"
+    assert "cuBLAS" in card["detail"] and "RTX 3060 can run speech several times faster" in card["fix"]
 
 
 def test_ai_with_ollama_loads_like_a_reel_and_measures_fit_and_speed(ws, monkeypatch):
@@ -119,3 +144,27 @@ def test_the_app_runs_every_check_as_a_job(client):  # noqa: F811
     assert checks["ai"]["status"] == "ok", checks["ai"]
     assert job["status"] == "done" and job["result"]["ok"] is False
     assert job["message"].startswith("1 thing to fix before running: Speech recognition")
+
+
+def test_a_check_that_crashes_the_process_still_gets_an_answer(client, monkeypatch):  # noqa: F811
+    from reeldistill.server import jobs, service
+
+    def crashing(mgr, job, root, commands, overrides, env):
+        plan = [{"id": i, "label": i.title()} for i in ("tools", "speech", "ai")]
+        jobs.handle_event(mgr, job, {"type": "preflight_start", "checks": plan})
+        jobs.handle_event(mgr, job, {"type": "check", "check": {"id": "tools", "label": "Tools", "status": "ok",
+                                                                "detail": "fine", "fix": "", "action": "none"}})
+        jobs.handle_event(mgr, job, {"type": "check", "check": {"id": "speech", "label": "Speech", "status": "running",
+                                                                "detail": "", "fix": "", "action": "none"}})
+        job.status = "failed"
+        return 3221225477  # what Windows reports for a crash in a native library
+
+    monkeypatch.setattr(service, "run_commands", crashing)
+    created = client.post("/api/collections", json={"name": "Crash", "source": {"kind": "samples"}}).json()
+    job = client.post(f"/api/collections/{created['collection']['id']}/preflight").json()
+    job = wait_job(client, job["id"])
+    checks = {c["id"]: c for c in job["result"]["checks"]}
+    assert checks["tools"]["status"] == "ok"
+    assert checks["speech"]["status"] == "error" and "3221225477" in checks["speech"]["detail"]
+    assert checks["ai"]["status"] == "skipped"
+    assert job["status"] == "failed" and job["message"].startswith("The checks stopped early")

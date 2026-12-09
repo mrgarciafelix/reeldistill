@@ -107,11 +107,13 @@ def nvidia_cards() -> list[dict]:
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 4:
             continue
-        try:
-            total, used = float(parts[1]) / 1024, float(parts[2]) / 1024
-        except ValueError:
-            continue
-        cards.append({"name": parts[0], "memory_gb": round(total, 1), "used_gb": round(used, 1), "driver": parts[3]})
+        def gb(text: str) -> float:  # MiB, or "[N/A]" on some laptops
+            try:
+                return round(float(text) / 1024, 1)
+            except ValueError:
+                return 0.0
+
+        cards.append({"name": parts[0], "memory_gb": gb(parts[1]), "used_gb": gb(parts[2]), "driver": parts[3]})
     return cards
 
 
@@ -122,8 +124,9 @@ def check_gpu() -> dict:
                       "No NVIDIA graphics card found. Speech recognition and an AI on this computer (Ollama) run on "
                       "the processor, which is slower; Gemini runs in the cloud and isn't affected.", cards=[])
     c = max(cards, key=lambda c: c["memory_gb"])
-    detail = (f"{c['name']} with {c['memory_gb']:g} GB of memory ({c['used_gb']:g} GB in use right now), "
-              f"driver {c['driver']}.")
+    memory = (f" with {c['memory_gb']:g} GB of memory ({c['used_gb']:g} GB in use right now)" if c["memory_gb"]
+              else "")
+    detail = f"{c['name']}{memory}, driver {c['driver']}."
     return result("gpu", "Graphics card", "ok", detail, cards=cards)
 
 
@@ -245,13 +248,25 @@ def check_speech(cfg: Config, ws: Workspace) -> dict:
                    f"{', ' + out['language'] if out.get('language') else ''}).")
     else:
         detail += "; a test clip transcribed fine (download reels to measure the speed)."
-    if not on_gpu and why:
+    if not on_gpu and transcriber.gpu_error:
+        detail += f" The graphics card was tried and failed: {transcriber.gpu_error}"
+    elif not on_gpu and why:
         detail += f" It can't use the graphics card: {why}."
     extra = {"seconds": _secs(t0), "device": "gpu" if on_gpu else "cpu", "model": e.asr_model}
+    fixes = []
     if e.asr_model not in ACCURATE_SPEECH:
-        return result("speech", label, "warning", detail,
-                      f"{name} mishears more words, names and numbers. Most accurate is recommended: Settings → "
-                      "Speech.", "setup_speech", **extra)
+        fixes.append(f"{name} mishears more words, names and numbers. Most accurate is recommended.")
+    cards = nvidia_cards() if not on_gpu and (e.asr_device or "auto") == "auto" else []
+    if cards and sys.platform == "win32":
+        from . import gpu
+
+        if not (e.asr_cuda_dir and gpu.is_installed(Path(e.asr_cuda_dir))):
+            fixes.append(f"Your {cards[0]['name']} can run speech several times faster: download NVIDIA's library "
+                         f"({gpu.PACK['size'] / 1e6:.0f} MB) in Settings → Speech.")
+        elif transcriber.gpu_error:
+            fixes.append("Updating the NVIDIA driver usually fixes this.")
+    if fixes:
+        return result("speech", label, "warning", detail, " ".join(fixes), "setup_speech", **extra)
     return result("speech", label, "ok", detail, **extra)
 
 

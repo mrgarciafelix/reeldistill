@@ -106,7 +106,7 @@ function upsertJob(job: Job) {
   const finished = previous && previous.status !== job.status && !["queued", "running"].includes(job.status);
   if (finished) {
     bumpVersion();
-    if (["speech_download", "ollama_pull", "ollama_install"].includes(job.kind)) refreshSetup();
+    if (["speech_download", "gpu_download", "ollama_pull", "ollama_install"].includes(job.kind)) refreshSetup();
   }
   jobListeners.forEach((l) => l(job, previous));
 }
